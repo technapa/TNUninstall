@@ -568,6 +568,16 @@ void MainWindow::ReloadApplications() {
 
     m_engine.StopBackgroundJobs();
 
+    // Workers are joined: drop icon/size notifications still queued from the previous list,
+    // their indices would point to other items once the vector is rebuilt.
+    {
+        MSG stale = {};
+        while (::PeekMessageW(&stale, m_hWnd, WM_APP_ICON_READY, WM_APP_ICON_READY, PM_REMOVE)) {
+            if (stale.lParam) ::DestroyIcon(reinterpret_cast<HICON>(stale.lParam));
+        }
+        while (::PeekMessageW(&stale, m_hWnd, WM_APP_SIZE_READY, WM_APP_SIZE_READY, PM_REMOVE)) {}
+    }
+
     int iconPx = std::max(20, S(24));
     ::ImageList_RemoveAll(m_hImageList);
     HICON hDeskIco  = CreateFallbackVectorIcon(iconPx, m_theme.accent, 0);
@@ -1903,6 +1913,26 @@ void MainWindow::ActionUninstallSelected(bool useModify) {
                 m_scale)) {
             WizardDialog::ShowModal(m_hWnd, itemCopy, true, m_theme, m_scale);
         }
+    } else if (!useModify && UninstallerEngine::IsStillRegistered(itemCopy)) {
+        // The vendor uninstaller exited but the program is still registered (cancelled or failed):
+        // do not pre-select the files of a program that is still installed.
+        std::wstring prompt = TRS(
+            L"Le programme est toujours enregistré : la désinstallation a probablement été annulée ou a échoué.\n\n"
+            L"Voulez-vous quand même ouvrir l'Assistant de Suppression Forcée ?",
+            L"The program is still registered: the uninstall was probably cancelled or failed.\n\n"
+            L"Do you still want to open the Force Removal Wizard?");
+        if (WizardDialog::ShowConfirmModal(
+                m_hWnd,
+                TR(L"Désinstallation non terminée", L"Uninstall Not Completed"),
+                itemCopy.displayName,
+                prompt,
+                TR(L"Suppression forcée", L"Force Removal"),
+                TR(L"Fermer", L"Close"),
+                true,
+                m_theme,
+                m_scale)) {
+            WizardDialog::ShowModal(m_hWnd, itemCopy, true, m_theme, m_scale);
+        }
     } else if (!useModify && AppSettings::Instance().autoScanLeftovers) {
         WizardDialog::ShowModal(m_hWnd, itemCopy, false, m_theme, m_scale);
     }
@@ -1942,6 +1972,19 @@ void MainWindow::ActionRemoveEntryOnly() {
         const UninstallItem* p = GetSelectedItem();
         if (!p) return;
         itemCopy = *p;
+    }
+
+    if (itemCopy.category == AppCategory::StoreApp) {
+        // A Store app's "entry" is its AppModel repository key: deleting it would corrupt the package state.
+        WizardDialog::ShowMessageModal(
+            m_hWnd,
+            TR(L"Action indisponible", L"Action Unavailable"),
+            itemCopy.displayName,
+            TR(L"Les applications du Microsoft Store n'ont pas d'entrée de désinstallation à retirer. Utilisez « Désinstaller ».",
+               L"Microsoft Store apps have no uninstall entry to remove. Use \"Uninstall\" instead."),
+            m_theme,
+            m_scale);
+        return;
     }
 
     std::wstring msg = (AppSettings::Instance().lang == AppLanguage::English)

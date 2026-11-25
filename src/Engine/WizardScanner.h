@@ -11,6 +11,14 @@ struct RemovalSummary {
     size_t errorsCount = 0;
 };
 
+// Search token derived from the app name / install folder.
+// strong = specific enough to pre-check matches; weak (e.g. name with its version stripped,
+// "Python 3.11" -> "Python") may be shared by other products, so matches are listed unchecked.
+struct AppToken {
+    std::wstring text;
+    bool         strong = true;
+};
+
 class WizardScanner {
 public:
     // Run all 4 scanners (CScannerNormal, CScannerMSI, CScannerMetro, CScannerCustomRules)
@@ -23,20 +31,20 @@ public:
     static RemovalSummary DeleteSelectedTraces(const std::vector<LeftoverTraceItem>& traces);
 
 private:
-    static std::vector<std::wstring> BuildSafeTokens(const UninstallItem& item);
+    static std::vector<AppToken> BuildSafeTokens(const UninstallItem& item);
     static std::wstring ResolveShortcutTarget(const std::wstring& lnkPath);
 
     // 1. CScannerNormal
     static void ScanNormalFiles(
         const UninstallItem& item,
-        const std::vector<std::wstring>& appTokens,
+        const std::vector<AppToken>& appTokens,
         const std::atomic<bool>& cancelFlag,
         std::vector<LeftoverTraceItem>& outTraces,
         std::set<std::wstring>& seenPaths
     );
     static void ScanNormalRegistry(
         const UninstallItem& item,
-        const std::vector<std::wstring>& appTokens,
+        const std::vector<AppToken>& appTokens,
         const std::atomic<bool>& cancelFlag,
         std::vector<LeftoverTraceItem>& outTraces,
         std::set<std::wstring>& seenPaths

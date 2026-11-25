@@ -51,16 +51,35 @@ bool FileExists(const std::wstring& path) {
     return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
-bool IsSystemOrSharedFolder(const std::wstring& dir) {
-    std::wstring low = ToLower(NormalizeDirPath(dir));
-    if (low.size() <= 3) return true; // Drive root
-    if (low.find(L"\\windows") != std::wstring::npos) return true;
-    if (low.find(L"\\system32") != std::wstring::npos) return true;
-    if (low.find(L"\\syswow64") != std::wstring::npos) return true;
-    if (low.find(L"\\package cache") != std::wstring::npos) return true;
-    if (low.find(L"\\installshield installation information") != std::wstring::npos) return true;
-    if (low == L"c:\\program files" || low == L"c:\\program files (x86)" || low == L"c:\\programdata") return true;
-    return false;
+std::wstring LowEnvDir(const wchar_t* env) {
+    std::wstring e = ToLower(NormalizeDirPath(ExpandEnvStrings(env)));
+    if (e.find(L'%') != std::wstring::npos) return L"";
+    return e;
+}
+
+const std::vector<std::wstring>& ProtectedExactRoots() {
+    static const std::vector<std::wstring> roots = [] {
+        const wchar_t* envs[] = {
+            L"%ProgramFiles%", L"%ProgramFiles(x86)%", L"%ProgramW6432%",
+            L"%CommonProgramFiles%", L"%CommonProgramFiles(x86)%", L"%CommonProgramW6432%",
+            L"%ProgramData%", L"%ProgramData%\\Microsoft", L"%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs",
+            L"%SystemDrive%\\Users", L"%PUBLIC%", L"%PUBLIC%\\Desktop", L"%PUBLIC%\\Documents",
+            L"%USERPROFILE%", L"%USERPROFILE%\\AppData", L"%USERPROFILE%\\AppData\\LocalLow",
+            L"%USERPROFILE%\\Desktop", L"%USERPROFILE%\\Documents", L"%USERPROFILE%\\Downloads",
+            L"%USERPROFILE%\\Pictures", L"%USERPROFILE%\\Videos", L"%USERPROFILE%\\Music",
+            L"%APPDATA%", L"%APPDATA%\\Microsoft", L"%APPDATA%\\Microsoft\\Windows",
+            L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs",
+            L"%LOCALAPPDATA%", L"%LOCALAPPDATA%\\Programs", L"%LOCALAPPDATA%\\Microsoft",
+            L"%LOCALAPPDATA%\\Packages", L"%LOCALAPPDATA%\\Temp", L"%TEMP%"
+        };
+        std::vector<std::wstring> v;
+        for (const wchar_t* env : envs) {
+            std::wstring e = LowEnvDir(env);
+            if (!e.empty()) v.push_back(e);
+        }
+        return v;
+    }();
+    return roots;
 }
 
 void FileTimeToIsoDate(const FILETIME& ft, std::wstring& isoOut, uint32_t& sortableOut) {
@@ -139,6 +158,44 @@ std::wstring Utf8ToWide(const std::string& s) {
 }
 
 } // anonymous namespace
+
+bool UninstallerEngine::IsSystemOrSharedFolder(const std::wstring& dir) {
+    std::wstring low = ToLower(NormalizeDirPath(dir));
+    if (low.size() <= 3) return true; // Drive root (or empty / relative garbage)
+    if (low.find(L":\\") == std::wstring::npos && low.rfind(L"\\\\", 0) != 0) return true; // Not an absolute path
+
+    for (const auto& root : ProtectedExactRoots()) {
+        if (low == root) return true;
+    }
+
+    // Anything inside the Windows directory
+    static const std::wstring winDir = LowEnvDir(L"%SystemRoot%");
+    if (!winDir.empty() && LowPathIsUnder(low, winDir)) return true;
+
+    // OS components living directly in Program Files ("Windows Defender", "Windows NT", "WindowsPowerShell"...)
+    static const std::vector<std::wstring> pfRoots = { LowEnvDir(L"%ProgramFiles%"), LowEnvDir(L"%ProgramFiles(x86)%") };
+    for (const auto& pf : pfRoots) {
+        if (!pf.empty() && LowPathIsUnder(low, pf + L"\\windows")) return true;
+        if (!pf.empty() && low.size() > pf.size() + 8 && low.compare(0, pf.size() + 8, pf + L"\\windows") == 0) return true;
+    }
+
+    // Shared installer caches / shared component folders
+    if (low.find(L"\\package cache") != std::wstring::npos) return true;
+    if (low.find(L"\\installshield installation information") != std::wstring::npos) return true;
+    if (low.find(L"\\common files\\microsoft shared") != std::wstring::npos) return true;
+    if (low.find(L"\\windowsapps") != std::wstring::npos) return true;
+    return false;
+}
+
+bool UninstallerEngine::IsStillRegistered(const UninstallItem& item) {
+    if (item.regSubKey.empty()) return false;
+    HKEY hKey = nullptr;
+    if (::RegOpenKeyExW(item.regRoot, item.regSubKey.c_str(), 0, KEY_READ | item.regWow64Flag, &hKey) == ERROR_SUCCESS) {
+        ::RegCloseKey(hKey);
+        return true;
+    }
+    return false;
+}
 
 UninstallerEngine::UninstallerEngine() {
     LoadCacheFromFile();
@@ -248,7 +305,11 @@ std::wstring UninstallerEngine::ExtractExecutableFromCommand(const std::wstring&
 void UninstallerEngine::FindInstallLocation(UninstallItem& item) {
     if (!item.installLocation.empty()) {
         std::wstring norm = NormalizeDirPath(item.installLocation);
-        if (DirectoryExists(norm) && !IsSystemOrSharedFolder(norm)) {
+        if (IsSystemOrSharedFolder(norm)) {
+            // Never keep a shared/system folder (e.g. "C:\Program Files\") as the app's own folder:
+            // the leftover wizard would offer it for deletion.
+            item.installLocation.clear();
+        } else if (DirectoryExists(norm)) {
             item.installLocation = norm;
             return;
         }
@@ -734,6 +795,8 @@ void UninstallerEngine::LoadMetroApps(std::vector<UninstallItem>& outItems) {
         item.regRoot           = HKEY_CURRENT_USER;
         item.regSubKey         = std::wstring(repoPath) + L"\\" + pkgFull;
         item.regKeyName        = pkgFull;
+        // Package names never contain quotes; reject any key name that would break the PowerShell literal
+        if (pkgFull.find_first_of(L"'\"`$;&|") != std::wstring::npos) continue;
         item.uninstallString   = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"Remove-AppxPackage -Package '" + pkgFull + L"'\"";
 
         if (!rawDisplayName.empty() && rawDisplayName.front() != L'@') {
@@ -807,7 +870,14 @@ std::vector<UninstallItem> UninstallerEngine::LoadAllApplications() {
 }
 
 uint64_t UninstallerEngine::CalculateDirectorySize(const std::wstring& dirPath, const std::atomic<bool>& cancelFlag) {
-    if (dirPath.empty() || IsSystemOrSharedFolder(dirPath)) return 0;
+    if (dirPath.empty()) return 0;
+    {
+        // Store packages live in Program Files\WindowsApps\<pkg>: measuring them is safe (read-only walk)
+        std::wstring low = ToLower(NormalizeDirPath(dirPath));
+        size_t wa = low.find(L"\\windowsapps\\");
+        bool insideStorePackage = (wa != std::wstring::npos && low.size() > wa + 13);
+        if (!insideStorePackage && IsSystemOrSharedFolder(dirPath)) return 0;
+    }
 
     uint64_t total = 0;
     std::vector<std::wstring> stack;

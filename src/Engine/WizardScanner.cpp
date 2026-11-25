@@ -102,25 +102,37 @@ bool DeleteDirectoryRecursive(const std::wstring& dirPath, RemovalSummary& summa
 
 } // anonymous namespace
 
-std::vector<std::wstring> WizardScanner::BuildSafeTokens(const UninstallItem& item) {
-    std::vector<std::wstring> tokens;
-    auto addCandidate = [&](const std::wstring& raw) {
-        std::wstring clean = StripVersionAndArchSuffix(raw);
-        std::wstring low = ToLower(clean);
-        if (!IsGenericStopWord(low)) {
-            if (std::find(tokens.begin(), tokens.end(), clean) == tokens.end()) {
-                tokens.push_back(clean);
+std::vector<AppToken> WizardScanner::BuildSafeTokens(const UninstallItem& item) {
+    std::vector<AppToken> tokens;
+    auto addToken = [&](const std::wstring& text, bool strong) {
+        std::wstring clean = Trim(text);
+        if (clean.empty() || IsGenericStopWord(ToLower(clean))) return;
+        if (clean.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) return; // not a single path segment
+        for (auto& t : tokens) {
+            if (::_wcsicmp(t.text.c_str(), clean.c_str()) == 0) {
+                t.strong = t.strong || strong;
+                return;
             }
         }
+        tokens.push_back({ clean, strong });
     };
 
-    addCandidate(item.displayName);
+    // Full display name (minus a trailing "(x64)"-style suffix) is specific -> strong
+    std::wstring fullName = Trim(item.displayName);
+    size_t paren = fullName.find(L'(');
+    if (paren != std::wstring::npos && paren > 3) fullName = Trim(fullName.substr(0, paren));
+    addToken(fullName, true);
 
-    if (!item.installLocation.empty()) {
+    // Same name without its version number may be shared by other versions/products -> weak
+    std::wstring stripped = StripVersionAndArchSuffix(item.displayName);
+    if (::_wcsicmp(stripped.c_str(), fullName.c_str()) != 0) addToken(stripped, false);
+
+    // Last segment of the app's own install folder -> strong
+    if (!item.installLocation.empty() && !UninstallerEngine::IsSystemOrSharedFolder(item.installLocation)) {
         std::wstring norm = NormalizeDirPath(item.installLocation);
         size_t slash = norm.find_last_of(L"\\/");
         if (slash != std::wstring::npos && slash + 1 < norm.size()) {
-            addCandidate(norm.substr(slash + 1));
+            addToken(norm.substr(slash + 1), true);
         }
     }
     return tokens;
@@ -149,27 +161,29 @@ std::wstring WizardScanner::ResolveShortcutTarget(const std::wstring& lnkPath) {
 
 void WizardScanner::ScanNormalFiles(
     const UninstallItem& item,
-    const std::vector<std::wstring>& appTokens,
+    const std::vector<AppToken>& appTokens,
     const std::atomic<bool>& cancelFlag,
     std::vector<LeftoverTraceItem>& outTraces,
     std::set<std::wstring>& seenPaths
 ) {
-    auto addFileTrace = [&](const std::wstring& path, TraceKind kind, const std::wstring& detail, ScannerKind scanner = ScannerKind::NormalScanner) {
+    auto addFileTrace = [&](const std::wstring& path, TraceKind kind, const std::wstring& detail, bool checked) {
         std::wstring norm = NormalizeDirPath(path);
         std::wstring low = ToLower(norm);
         if (low.size() <= 3 || seenPaths.count(low) != 0) return;
 
         bool isDir = false;
         if (!PathExistsAny(norm, isDir)) return;
+        // Never offer a shared/system folder (Program Files, AppData, profile roots, Windows...) for deletion
+        if (isDir && UninstallerEngine::IsSystemOrSharedFolder(norm)) return;
 
         seenPaths.insert(low);
         LeftoverTraceItem tr;
         tr.kind         = isDir ? TraceKind::Directory : kind;
-        tr.scanner      = scanner;
+        tr.scanner      = ScannerKind::NormalScanner;
         tr.scannerLabel = TR(L"Système de fichiers", L"File System");
         tr.displayPath  = norm;
         tr.subDetail    = detail;
-        tr.checked      = true;
+        tr.checked      = checked;
         if (isDir) {
             tr.sizeBytes = UninstallerEngine::CalculateDirectorySize(norm, cancelFlag);
         } else {
@@ -185,8 +199,8 @@ void WizardScanner::ScanNormalFiles(
     if (!item.installLocation.empty()) {
         std::wstring normLoc = NormalizeDirPath(item.installLocation);
         std::wstring lowLoc  = ToLower(normLoc);
-        if (lowLoc.find(L"\\windows") == std::wstring::npos && lowLoc.size() > 10) {
-            addFileTrace(normLoc, TraceKind::Directory, TR(L"Dossier d'installation résiduel", L"Leftover installation folder"));
+        if (lowLoc.size() > 10 && !UninstallerEngine::IsSystemOrSharedFolder(normLoc)) {
+            addFileTrace(normLoc, TraceKind::Directory, TR(L"Dossier d'installation résiduel", L"Leftover installation folder"), true);
         }
     }
 
@@ -207,9 +221,9 @@ void WizardScanner::ScanNormalFiles(
     for (const auto& [rootDir, label] : roots) {
         if (cancelFlag.load() || rootDir.empty()) continue;
         for (const auto& token : appTokens) {
-            addFileTrace(rootDir + L"\\" + token, TraceKind::Directory, TRS(L"Dossier de données (", L"Data folder (") + label + L")");
+            addFileTrace(rootDir + L"\\" + token.text, TraceKind::Directory, TRS(L"Dossier de données (", L"Data folder (") + label + L")", token.strong);
             if (validPub) {
-                addFileTrace(rootDir + L"\\" + cleanPub + L"\\" + token, TraceKind::Directory, TRS(L"Dossier Éditeur\\Produit (", L"Publisher\\Product folder (") + label + L")");
+                addFileTrace(rootDir + L"\\" + cleanPub + L"\\" + token.text, TraceKind::Directory, TRS(L"Dossier Éditeur\\Produit (", L"Publisher\\Product folder (") + label + L")", token.strong);
             }
         }
     }
@@ -223,13 +237,14 @@ void WizardScanner::ScanNormalFiles(
     };
 
     std::wstring lowInstallLoc = ToLower(NormalizeDirPath(item.installLocation));
+    if (UninstallerEngine::IsSystemOrSharedFolder(lowInstallLoc)) lowInstallLoc.clear();
 
     for (const auto& [sDir, sLabel] : shortcutDirs) {
         if (cancelFlag.load() || sDir.empty()) continue;
 
         // Check direct subfolders in Start Menu matching appTokens
         for (const auto& token : appTokens) {
-            addFileTrace(sDir + L"\\" + token, TraceKind::Directory, TRS(L"Dossier de raccourcis (", L"Shortcut folder (") + sLabel + L")");
+            addFileTrace(sDir + L"\\" + token.text, TraceKind::Directory, TRS(L"Dossier de raccourcis (", L"Shortcut folder (") + sLabel + L")", token.strong);
         }
 
         // Check .lnk files in root of Start Menu / Desktop
@@ -243,20 +258,22 @@ void WizardScanner::ScanNormalFiles(
                 std::wstring fullLnk = sDir + L"\\" + fileName;
 
                 bool matched = false;
+                bool strongMatch = false;
                 for (const auto& token : appTokens) {
-                    if (::_wcsicmp(stem.c_str(), token.c_str()) == 0) {
+                    if (::_wcsicmp(stem.c_str(), token.text.c_str()) == 0) {
                         matched = true;
-                        break;
+                        strongMatch = strongMatch || token.strong;
                     }
                 }
-                if (!matched && !lowInstallLoc.empty() && lowInstallLoc.size() > 4) {
+                if (!strongMatch && !lowInstallLoc.empty() && lowInstallLoc.size() > 4) {
                     std::wstring target = ToLower(ResolveShortcutTarget(fullLnk));
-                    if (!target.empty() && target.find(lowInstallLoc) == 0) {
+                    if (!target.empty() && LowPathIsUnder(target, lowInstallLoc)) {
                         matched = true;
+                        strongMatch = true;
                     }
                 }
                 if (matched) {
-                    addFileTrace(fullLnk, TraceKind::Shortcut, TRS(L"Raccourci (", L"Shortcut (") + sLabel + L")");
+                    addFileTrace(fullLnk, TraceKind::Shortcut, TRS(L"Raccourci (", L"Shortcut (") + sLabel + L")", strongMatch);
                 }
             } while (::FindNextFileW(hFind, &fd) && !cancelFlag.load());
             ::FindClose(hFind);
@@ -266,12 +283,12 @@ void WizardScanner::ScanNormalFiles(
 
 void WizardScanner::ScanNormalRegistry(
     const UninstallItem& item,
-    const std::vector<std::wstring>& appTokens,
+    const std::vector<AppToken>& appTokens,
     const std::atomic<bool>& cancelFlag,
     std::vector<LeftoverTraceItem>& outTraces,
     std::set<std::wstring>& seenPaths
 ) {
-    auto addRegKeyTrace = [&](HKEY root, const std::wstring& subKey, REGSAM wowFlag, const std::wstring& detail, ScannerKind scanner = ScannerKind::NormalScanner) {
+    auto addRegKeyTrace = [&](HKEY root, const std::wstring& subKey, REGSAM wowFlag, const std::wstring& detail, bool checked, ScannerKind scanner = ScannerKind::NormalScanner) {
         if (!RegKeyExists(root, subKey, wowFlag)) return;
         std::wstring disp = GetRootKeyShortName(root) + L"\\" + subKey;
         std::wstring low  = ToLower(disp) + (wowFlag == KEY_WOW64_32KEY ? L":32" : L":64");
@@ -287,7 +304,7 @@ void WizardScanner::ScanNormalRegistry(
         tr.regRoot      = root;
         tr.regSubKey    = subKey;
         tr.regWow64Flag = wowFlag;
-        tr.checked      = true;
+        tr.checked      = checked;
         outTraces.push_back(std::move(tr));
     };
 
@@ -313,7 +330,7 @@ void WizardScanner::ScanNormalRegistry(
 
     // 1. Check original Uninstall key (still present during Force Removal or incomplete uninstall)
     if (!item.regSubKey.empty() && item.category == AppCategory::DesktopApp) {
-        addRegKeyTrace(item.regRoot, item.regSubKey, item.regWow64Flag, TR(L"Entrée de désinstallation Windows", L"Windows uninstall entry"));
+        addRegKeyTrace(item.regRoot, item.regSubKey, item.regWow64Flag, TR(L"Entrée de désinstallation Windows", L"Windows uninstall entry"), true);
     }
 
     // 2. Check HKCU\Software & HKLM\SOFTWARE (64-bit & WOW6432Node)
@@ -322,19 +339,20 @@ void WizardScanner::ScanNormalRegistry(
 
     for (const auto& token : appTokens) {
         if (cancelFlag.load()) break;
-        addRegKeyTrace(HKEY_CURRENT_USER,  L"Software\\" + token, KEY_WOW64_64KEY, TR(L"Clé de configuration utilisateur (HKCU)", L"User configuration key (HKCU)"));
-        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\" + token, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 64-bit)", L"Machine configuration key (HKLM 64-bit)"));
-        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\" + token, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 32-bit)", L"Machine configuration key (HKLM 32-bit)"));
+        addRegKeyTrace(HKEY_CURRENT_USER,  L"Software\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration utilisateur (HKCU)", L"User configuration key (HKCU)"), token.strong);
+        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 64-bit)", L"Machine configuration key (HKLM 64-bit)"), token.strong);
+        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 32-bit)", L"Machine configuration key (HKLM 32-bit)"), token.strong);
 
         if (validPub) {
-            addRegKeyTrace(HKEY_CURRENT_USER,  L"Software\\" + cleanPub + L"\\" + token, KEY_WOW64_64KEY, TR(L"Clé Éditeur\\Produit (HKCU)", L"Publisher\\Product key (HKCU)"));
-            addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\" + cleanPub + L"\\" + token, KEY_WOW64_64KEY, TR(L"Clé Éditeur\\Produit (HKLM 64-bit)", L"Publisher\\Product key (HKLM 64-bit)"));
-            addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\" + cleanPub + L"\\" + token, KEY_WOW64_64KEY, TR(L"Clé Éditeur\\Produit (HKLM 32-bit)", L"Publisher\\Product key (HKLM 32-bit)"));
+            addRegKeyTrace(HKEY_CURRENT_USER,  L"Software\\" + cleanPub + L"\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé Éditeur\\Produit (HKCU)", L"Publisher\\Product key (HKCU)"), token.strong);
+            addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\" + cleanPub + L"\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé Éditeur\\Produit (HKLM 64-bit)", L"Publisher\\Product key (HKLM 64-bit)"), token.strong);
+            addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\" + cleanPub + L"\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé Éditeur\\Produit (HKLM 32-bit)", L"Publisher\\Product key (HKLM 32-bit)"), token.strong);
         }
     }
 
     // 3. Check Startup Run keys, MuiCache, AppCompatFlags referencing InstallLocation
     std::wstring lowInstallLoc = ToLower(NormalizeDirPath(item.installLocation));
+    if (UninstallerEngine::IsSystemOrSharedFolder(lowInstallLoc)) lowInstallLoc.clear();
     if (!lowInstallLoc.empty() && lowInstallLoc.size() > 5) {
         struct ValScanTarget {
             HKEY root;
@@ -373,12 +391,12 @@ void WizardScanner::ScanNormalRegistry(
 
                 bool hit = false;
                 if (t.matchValueName) {
-                    if (ToLower(vName).find(lowInstallLoc) != std::wstring::npos) {
+                    if (LowTextReferencesDir(ToLower(vName), lowInstallLoc)) {
                         hit = true;
                     }
                 } else if (st == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && dataLen >= sizeof(wchar_t)) {
                     std::wstring vData(reinterpret_cast<const wchar_t*>(dataBuf), dataLen / sizeof(wchar_t));
-                    if (ToLower(vData).find(lowInstallLoc) != std::wstring::npos) {
+                    if (LowTextReferencesDir(ToLower(vData), lowInstallLoc)) {
                         hit = true;
                     }
                 }
@@ -432,6 +450,7 @@ void WizardScanner::ScanMsiTraces(
 
     // Check HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Folders for InstallLocation
     std::wstring lowLoc = ToLower(NormalizeDirPath(item.installLocation));
+    if (UninstallerEngine::IsSystemOrSharedFolder(lowLoc)) lowLoc.clear();
     if (!lowLoc.empty() && lowLoc.size() > 5) {
         const wchar_t* foldersKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\Folders";
         HKEY hKey = nullptr;
@@ -446,7 +465,7 @@ void WizardScanner::ScanMsiTraces(
                 ++idx;
                 if (st != ERROR_SUCCESS) continue;
                 std::wstring vName(valName, valLen);
-                if (ToLower(NormalizeDirPath(vName)).find(lowLoc) == 0) {
+                if (LowPathIsUnder(ToLower(NormalizeDirPath(vName)), lowLoc)) {
                     LeftoverTraceItem tr;
                     tr.kind         = TraceKind::MsiTrace;
                     tr.scanner      = ScannerKind::MsiScanner;
@@ -505,7 +524,7 @@ void WizardScanner::ScanCustomRules(
 
     // Check HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths for any exe inside InstallLocation
     std::wstring lowLoc = ToLower(NormalizeDirPath(item.installLocation));
-    if (lowLoc.size() <= 5) return;
+    if (lowLoc.size() <= 5 || UninstallerEngine::IsSystemOrSharedFolder(lowLoc)) return;
 
     const wchar_t* appPathsKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths";
     HKEY hAppPaths = nullptr;
@@ -525,7 +544,7 @@ void WizardScanner::ScanCustomRules(
                 DWORD cb = sizeof(defVal);
                 if (::RegQueryValueExW(hSub, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(defVal), &cb) == ERROR_SUCCESS) {
                     std::wstring valStr = ToLower(TrimQuotes(ExpandEnvStrings(defVal)));
-                    if (valStr.find(lowLoc) == 0) {
+                    if (LowPathIsUnder(valStr, lowLoc)) {
                         std::wstring fullSub = std::wstring(appPathsKey) + L"\\" + exeKey;
                         std::wstring disp = L"HKLM\\" + fullSub;
                         if (seenPaths.count(ToLower(disp)) == 0) {

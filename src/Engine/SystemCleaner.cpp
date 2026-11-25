@@ -519,6 +519,10 @@ void SystemCleaner::ScanBrokenAndEmpty(
     }
 
     // 2. Scan completely empty top-level folders in %APPDATA%, %LOCALAPPDATA%, Program Files
+    // Empty folders under Program Files may be placeholders Windows/apps rely on (e.g. ModifiableWindowsApps):
+    // they are listed but left unchecked.
+    const std::wstring lowPf   = ToLower(ExpandEnvStrings(L"%ProgramFiles%"));
+    const std::wstring lowPf86 = ToLower(ExpandEnvStrings(L"%ProgramFiles(x86)%"));
     std::vector<std::pair<std::wstring, std::wstring>> appRoots = {
         { ExpandEnvStrings(L"%APPDATA%"),           TR(L"Dossier vide (AppData\\Roaming)", L"Empty folder (AppData\\Roaming)") },
         { ExpandEnvStrings(L"%LOCALAPPDATA%"),      TR(L"Dossier vide (AppData\\Local)",   L"Empty folder (AppData\\Local)") },
@@ -563,7 +567,8 @@ void SystemCleaner::ScanBrokenAndEmpty(
                 item.sizeBytes        = 0;
                 item.fileCount        = 0;
                 item.detail           = TR(L"Dossier d'application résiduel vide", L"Empty residual application folder");
-                item.checked          = true;
+                std::wstring lowRoot  = ToLower(rootDir);
+                item.checked          = (lowRoot != lowPf && lowRoot != lowPf86);
                 item.isEmptyDirectory = true;
                 outItems.push_back(std::move(item));
             }

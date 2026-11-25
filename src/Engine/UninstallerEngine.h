@@ -42,6 +42,13 @@ public:
     // Remove entry from registry only
     static bool RemoveUninstallRegistryEntry(const UninstallItem& item, std::wstring& errOut);
 
+    // True for drive roots, Windows, Program Files/ProgramData roots, user profile roots, shared caches...
+    // Such folders must never be treated as an application's own install folder or deleted as a leftover.
+    static bool IsSystemOrSharedFolder(const std::wstring& dir);
+
+    // True if the uninstall registry entry (or Store package registration) still exists
+    static bool IsStillRegistered(const UninstallItem& item);
+
     // Calculate folder size recursively
     static uint64_t CalculateDirectorySize(const std::wstring& dirPath, const std::atomic<bool>& cancelFlag);
 

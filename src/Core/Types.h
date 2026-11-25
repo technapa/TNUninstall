@@ -173,6 +173,27 @@ inline std::wstring NormalizeDirPath(const std::wstring& rawPath) {
     return p;
 }
 
+// True when lowPath equals lowDir or lies inside it (directory-boundary aware, both already lower-cased)
+inline bool LowPathIsUnder(const std::wstring& lowPath, const std::wstring& lowDir) {
+    if (lowDir.empty() || lowPath.size() < lowDir.size()) return false;
+    if (lowPath.compare(0, lowDir.size(), lowDir) != 0) return false;
+    return lowPath.size() == lowDir.size() || lowPath[lowDir.size()] == L'\\' || lowDir.back() == L'\\';
+}
+
+// True when lowText contains a reference to lowDir followed by a path boundary (\, quote, space, comma or end)
+inline bool LowTextReferencesDir(const std::wstring& lowText, const std::wstring& lowDir) {
+    if (lowDir.empty()) return false;
+    size_t pos = 0;
+    while ((pos = lowText.find(lowDir, pos)) != std::wstring::npos) {
+        size_t end = pos + lowDir.size();
+        if (end == lowText.size()) return true;
+        wchar_t c = lowText[end];
+        if (c == L'\\' || c == L'"' || c == L' ' || c == L',' || c == L'/') return true;
+        pos = end;
+    }
+    return false;
+}
+
 enum class AppLanguage {
     French  = 0,
     English = 1
