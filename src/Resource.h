@@ -45,6 +45,7 @@
 #define IDM_CLEAN_SEL_ALL     2112
 #define IDM_CLEAN_SEL_NONE    2113
 #define IDM_CLEAN_EXECUTE     2114
+#define IDM_CLEAN_OPEN_DIR    2115
 
 // Custom Window Messages
 #define WM_APP_ICON_READY     (WM_APP + 10)

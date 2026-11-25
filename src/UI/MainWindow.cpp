@@ -4,10 +4,44 @@
 #include "../Resource.h"
 #include <windowsx.h>
 #include <commdlg.h>
+#include <uxtheme.h>
+#pragma comment(lib, "uxtheme.lib")
 
 namespace TN {
 
 namespace {
+
+enum TopHit {
+    TOP_NONE = 0,
+    TOP_ZOOM_OUT,
+    TOP_ZOOM_RESET,
+    TOP_ZOOM_IN,
+    TOP_THEME,
+    TOP_OPTIONS,
+    TOP_PRIMARY,
+    TOP_TAB_UNINST,
+    TOP_TAB_CLEANER
+};
+
+constexpr UINT_PTR kBannerTimerId = 1;
+
+// List view subclass: the column header lives inside the list view, so its custom-draw
+// notifications land here. Used to draw header text in the theme text color (dark mode).
+LRESULT CALLBACK ListViewSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
+    if (msg == WM_NOTIFY) {
+        auto* hdr = reinterpret_cast<LPNMHDR>(lParam);
+        if (hdr && hdr->hwndFrom == ListView_GetHeader(hWnd) && hdr->code == NM_CUSTOMDRAW) {
+            auto* cd = reinterpret_cast<LPNMCUSTOMDRAW>(lParam);
+            const auto* theme = reinterpret_cast<const ThemePalette*>(refData);
+            if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if (cd->dwDrawStage == CDDS_ITEMPREPAINT && theme) {
+                ::SetTextColor(cd->hdc, theme->muted);
+                return CDRF_DODEFAULT;
+            }
+        }
+    }
+    return ::DefSubclassProc(hWnd, msg, wParam, lParam);
+}
 
 bool CheckIsCurrentProcessAdmin() {
     BOOL isMember = FALSE;
@@ -71,10 +105,10 @@ HICON CreateFallbackVectorIcon(int px, COLORREF accentColor, int styleKind) {
 } // anonymous namespace
 
 MainWindow::MainWindow()
-    : m_theme(ThemePalette::Light())
+    : m_theme(ThemePalette::Build(false, L"", L""))
     , m_isAdmin(CheckIsCurrentProcessAdmin()) {
     AppSettings::Instance().Load();
-    m_theme      = AppSettings::Instance().darkTheme ? ThemePalette::Dark() : ThemePalette::Light();
+    m_theme      = ThemePalette::FromSettings(AppSettings::Instance());
     m_zoomFactor = std::clamp(AppSettings::Instance().zoomPercent / 100.0f, 0.80f, 2.00f);
     m_statusEngineText = TR(L"Prêt", L"Ready");
     m_diskSpace  = SystemCleaner::QuerySystemDiskSpace();
@@ -128,24 +162,25 @@ void MainWindow::RebuildScaledResources(bool reloadIcons) {
     if (m_hFontSmall)   ::DeleteObject(m_hFontSmall);
     if (m_hFontMono)    ::DeleteObject(m_hFontMono);
 
-    m_hFontRegular = ::CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    const wchar_t* uiFace = UiFontFamily();
+    m_hFontRegular = ::CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    m_hFontBold = ::CreateFontW(-S(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_PITCH | FF_DONTCARE, uiFace);
+    m_hFontBold = ::CreateFontW(-S(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    m_hFontTitle = ::CreateFontW(-S(16), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_PITCH | FF_DONTCARE, uiFace);
+    m_hFontTitle = ::CreateFontW(-S(16), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        DEFAULT_PITCH | FF_DONTCARE, uiFace);
     m_hFontSmall = ::CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        DEFAULT_PITCH | FF_DONTCARE, uiFace);
     m_hFontMono = ::CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         FIXED_PITCH | FF_MODERN, L"Consolas");
 
     if (m_hSearchBrush) ::DeleteObject(m_hSearchBrush);
-    m_hSearchBrush = ::CreateSolidBrush(m_theme.panelAlt);
+    m_hSearchBrush = ::CreateSolidBrush(m_theme.panel);
 
     int iconPx = std::max(20, S(24));
     if (reloadIcons || !m_hImageList) {
@@ -183,62 +218,65 @@ void MainWindow::RebuildScaledResources(bool reloadIcons) {
 
 void MainWindow::RebuildRibbonForMode() {
     m_ribbonButtons.clear();
+    m_bannerButtons.clear();
 
     if (m_appMode == AppMode::Uninstaller) {
-        std::wstring grpView = TRS(L"AFFICHAGE",            L"VIEW");
-        std::wstring grpAct  = TRS(L"DÉSINSTALLATION",      L"UNINSTALL");
-        std::wstring grpExp  = TRS(L"EXPLORATION & OUTILS", L"EXPLORE & TOOLS");
+        std::wstring grpView = TRS(L"Affichage", L"View");
+        std::wstring grpAct  = TRS(L"Actions",   L"Actions");
+        std::wstring grpExp  = TRS(L"Explorer",  L"Explore");
 
         m_ribbonButtons = {
-            { IDM_VIEW_DESKTOP,     TRS(L"Programmes Bureau", L"Desktop Apps"),  grpView, {}, true,  false, false, false },
-            { IDM_VIEW_STORE,       TRS(L"Windows Store",     L"Windows Store"), grpView, {}, true,  false, false, false },
-            { IDM_VIEW_ORPHANS,     TRS(L"Orphelins",         L"Orphaned"),      grpView, {}, true,  false, false, false },
-            { IDM_VIEW_REFRESH,     TRS(L"Actualiser",        L"Refresh"),       grpView, {}, false, false, false, false },
+            { IDM_VIEW_DESKTOP,     TRS(L"Programmes Bureau",      L"Desktop Apps"),    grpView, {}, true,  false, false, false },
+            { IDM_VIEW_STORE,       TRS(L"Windows Store",          L"Windows Store"),   grpView, {}, true,  false, false, false },
+            { IDM_VIEW_ORPHANS,     TRS(L"Orphelins",              L"Orphaned"),        grpView, {}, true,  false, false, false },
 
-            { IDM_ACT_UNINSTALL,    TRS(L"Désinstaller",      L"Uninstall"),     grpAct,  {}, false, false, false, true  },
-            { IDM_ACT_FORCE_REMOVE, TRS(L"Suppression forcée",L"Force Remove"),  grpAct,  {}, false, false, true,  false },
-            { IDM_ACT_MODIFY,       TRS(L"Modifier",          L"Modify"),        grpAct,  {}, false, false, false, false },
-            { IDM_ACT_REMOVE_ENTRY, TRS(L"Suppr. l'entrée",   L"Remove Entry"),  grpAct,  {}, false, false, false, false },
+            { IDM_ACT_UNINSTALL,    TRS(L"Désinstaller",           L"Uninstall"),       grpAct,  {}, false, false, false, false },
+            { IDM_ACT_FORCE_REMOVE, TRS(L"Suppression forcée",     L"Force Remove"),    grpAct,  {}, false, false, true,  false },
+            { IDM_ACT_MODIFY,       TRS(L"Modifier / Réparer",     L"Modify / Repair"), grpAct,  {}, false, false, false, false },
+            { IDM_ACT_REMOVE_ENTRY, TRS(L"Retirer l'entrée",       L"Remove Entry"),    grpAct,  {}, false, false, false, false },
 
-            { IDM_EXP_INSTALL_DIR,  TRS(L"Dossier d'install.",L"Install Folder"),grpExp,  {}, false, false, false, false },
-            { IDM_EXP_REG_KEY,      TRS(L"Clé de Registre",   L"Registry Key"),  grpExp,  {}, false, false, false, false },
-            { IDM_EXP_GOOGLE,       TRS(L"Recherche Web",     L"Web Search"),    grpExp,  {}, false, false, false, false },
-            { IDM_EXP_EXPORT_HTML,  TRS(L"Exporter HTML",     L"Export HTML"),   grpExp,  {}, false, false, false, false }
+            { IDM_EXP_INSTALL_DIR,  TRS(L"Dossier d'installation", L"Install Folder"),  grpExp,  {}, false, false, false, false },
+            { IDM_EXP_REG_KEY,      TRS(L"Clé de registre",        L"Registry Key"),    grpExp,  {}, false, false, false, false },
+            { IDM_EXP_GOOGLE,       TRS(L"Recherche Web",          L"Web Search"),      grpExp,  {}, false, false, false, false }
+        };
+        m_bannerButtons = {
+            { IDM_VIEW_REFRESH,    TRS(L"Actualiser",    L"Refresh"),     L"", {}, false, false, false, false },
+            { IDM_EXP_EXPORT_HTML, TRS(L"Exporter HTML", L"Export HTML"), L"", {}, false, false, false, false }
         };
     } else {
-        std::wstring grpTools = TRS(L"OUTILS DE NETTOYAGE",   L"CLEANUP TOOLS");
-        std::wstring grpScan  = TRS(L"ANALYSE & CIBLE",       L"SCAN & TARGET");
-        std::wstring grpExec  = TRS(L"SÉLECTION & EXÉCUTION", L"SELECT & CLEAN");
+        std::wstring grpTools = TRS(L"Outils",    L"Tools");
+        std::wstring grpSel   = TRS(L"Sélection", L"Selection");
 
         m_ribbonButtons = {
-            { IDM_CLEAN_DISK,        TRS(L"Nettoyage Disques",  L"Disk Cleanup"),     grpTools, {}, true,  false, false, false },
-            { IDM_CLEAN_DUPLICATES,  TRS(L"Recherche Doublons", L"Duplicate Finder"), grpTools, {}, true,  false, false, false },
-            { IDM_CLEAN_LARGE_FILES, TRS(L"Fichiers Volumineux",L"Large Files"),      grpTools, {}, true,  false, false, false },
-            { IDM_CLEAN_BROKEN,      TRS(L"Raccourcis & Vides", L"Broken & Empty"),   grpTools, {}, true,  false, false, false },
+            { IDM_CLEAN_DISK,        TRS(L"Nettoyage de disque",   L"Disk Cleanup"),     grpTools, {}, true,  false, false, false },
+            { IDM_CLEAN_DUPLICATES,  TRS(L"Fichiers en doublon",   L"Duplicate Files"),  grpTools, {}, true,  false, false, false },
+            { IDM_CLEAN_LARGE_FILES, TRS(L"Fichiers volumineux",   L"Large Files"),      grpTools, {}, true,  false, false, false },
+            { IDM_CLEAN_BROKEN,      TRS(L"Raccourcis & vides",    L"Broken & Empty"),   grpTools, {}, true,  false, false, false },
 
-            { IDM_CLEAN_SCAN,        TRS(L"Relancer l'analyse", L"Rescan Now"),       grpScan,  {}, false, false, false, true  },
-            { IDM_CLEAN_PICK_DIR,    TRS(L"Choisir dossier...", L"Select Folder..."), grpScan,  {}, false, false, false, false },
-
-            { IDM_CLEAN_SEL_ALL,     TRS(L"Tout cocher",        L"Select All"),       grpExec,  {}, false, false, false, false },
-            { IDM_CLEAN_SEL_NONE,    TRS(L"Tout décocher",      L"Unselect All"),     grpExec,  {}, false, false, false, false },
-            { IDM_CLEAN_EXECUTE,     TRS(L"Nettoyer sélection", L"Clean Selected"),   grpExec,  {}, false, false, true,  false }
+            { IDM_CLEAN_SEL_ALL,     TRS(L"Tout cocher",           L"Select All"),       grpSel,   {}, false, false, false, false },
+            { IDM_CLEAN_SEL_NONE,    TRS(L"Tout décocher",         L"Unselect All"),     grpSel,   {}, false, false, false, false }
+        };
+        m_bannerButtons = {
+            { IDM_CLEAN_SCAN,     TRS(L"Relancer l'analyse",     L"Rescan"),          L"", {}, false, false, false, false },
+            { IDM_CLEAN_PICK_DIR, TRS(L"Choisir un dossier…", L"Pick a folder…"), L"", {}, false, false, false, false },
+            { IDM_CLEAN_OPEN_DIR, TRS(L"Ouvrir l'emplacement",   L"Open Location"),   L"", {}, false, false, false, false }
         };
     }
 
-    int x = S(12);
-    int topY = TopbarH() + S(6);
-    int botY = TopbarH() + S(49);
+    // Sidebar geometry: header block, then sub-section labels + navigation rows
+    int x0 = S(12);
+    int x1 = SidebarW() - S(12);
+    int y  = HeaderH() + S(58) + S(10);
     std::wstring prevGroup;
-
-    for (size_t i = 0; i < m_ribbonButtons.size(); ++i) {
-        if (!prevGroup.empty() && m_ribbonButtons[i].groupName != prevGroup) {
-            x += S(18);
+    for (auto& b : m_ribbonButtons) {
+        if (b.groupName != prevGroup) {
+            if (!prevGroup.empty()) y += S(8);
+            b.groupLabelY = y;
+            y += S(26);
+            prevGroup = b.groupName;
         }
-        prevGroup = m_ribbonButtons[i].groupName;
-        int w = S(108);
-        if (m_ribbonButtons[i].label.size() >= 16) w = S(124);
-        m_ribbonButtons[i].bounds = { x, topY, x + w, botY };
-        x += w + S(4);
+        b.bounds = { x0, y, x1, y + S(34) };
+        y += S(36);
     }
 }
 
@@ -361,7 +399,7 @@ void MainWindow::CreateChildControls() {
         nullptr
     );
     ::SendMessageW(m_hSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_hFontRegular), TRUE);
-    ::SendMessageW(m_hSearchEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(TR(L"Rechercher (Ctrl+F)...", L"Search (Ctrl+F)...")));
+    ::SendMessageW(m_hSearchEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(TR(L"Rechercher", L"Search")));
 
     m_hListView = ::CreateWindowExW(
         0,
@@ -381,6 +419,7 @@ void MainWindow::CreateChildControls() {
     }
     ListView_SetExtendedListViewStyle(m_hListView, lvExStyle);
     ListView_SetImageList(m_hListView, m_hImageList, LVSIL_SMALL);
+    ::SetWindowSubclass(m_hListView, ListViewSubclassProc, 1, reinterpret_cast<DWORD_PTR>(&m_theme));
 
     auto insertCol = [&](int idx, const wchar_t* text, int width, int fmt = LVCFMT_LEFT) {
         LVCOLUMNW col = {};
@@ -405,12 +444,18 @@ void MainWindow::CreateChildControls() {
 
 void MainWindow::ApplyTheme() {
     if (m_hSearchBrush) ::DeleteObject(m_hSearchBrush);
-    m_hSearchBrush = ::CreateSolidBrush(m_theme.panelAlt);
+    m_hSearchBrush = ::CreateSolidBrush(m_theme.panel);
 
     if (m_hListView) {
         ListView_SetBkColor(m_hListView, m_theme.panel);
         ListView_SetTextBkColor(m_hListView, m_theme.panel);
         ListView_SetTextColor(m_hListView, m_theme.text);
+        // Native header + scrollbars follow the light/dark theme
+        ::SetWindowTheme(m_hListView, m_theme.isDark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+        if (HWND hHeader = ListView_GetHeader(m_hListView)) {
+            ::SetWindowTheme(hHeader, m_theme.isDark ? L"DarkMode_ItemsView" : L"ItemsView", nullptr);
+            ::InvalidateRect(hHeader, nullptr, TRUE);
+        }
         ::InvalidateRect(m_hListView, nullptr, TRUE);
     }
     if (m_hSearchEdit) {
@@ -430,56 +475,49 @@ void MainWindow::UpdateLayout() {
     if (w <= 0 || h <= 0) return;
 
     int topH = TopbarH();
-    int btnPadY = S(8);
-    int btnBottom = topH - S(8);
 
-    // Top-level Mode Tabs in Topbar (right after title)
-    int tabStartX = S(172);
-    int tab1W     = S(148);
-    int tab2W     = S(162);
-    m_rcTabUninstaller = { tabStartX, btnPadY, tabStartX + tab1W, btnBottom };
-    m_rcTabCleaner     = { tabStartX + tab1W + S(6), btnPadY, tabStartX + tab1W + S(6) + tab2W, btnBottom };
+    // Left: logo tile (40) -> separator -> segmented control
+    int segX   = S(18) + S(40) + S(16) + 1 + S(16);
+    int segH   = S(40);
+    int segY   = (topH - segH) / 2;
+    int segPad = S(4);
+    m_rcTabUninstaller = { segX + segPad, segY + segPad, segX + segPad + S(132), segY + segH - segPad };
+    m_rcTabCleaner     = { m_rcTabUninstaller.right, segY + segPad, m_rcTabUninstaller.right + S(150), segY + segH - segPad };
 
-    // Right side of Topbar: Options button + Theme button + Zoom controls (A- / % / A+) + Search Box
-    int rightCursor = w - S(12);
-    int optW = S(98);
-    m_rcOptionsBtn = { rightCursor - optW, btnPadY, rightCursor, btnBottom };
-    rightCursor -= (optW + S(6));
+    // Right: pill buttons then the single primary button
+    int btnH = S(36);
+    int by   = (topH - btnH) / 2;
+    int r    = w - S(18);
+    int primW = (m_appMode == AppMode::Uninstaller) ? S(150) : S(196);
+    m_rcPrimaryBtn   = { r - primW, by, r, by + btnH };  r -= primW + S(12);
+    m_rcOptionsBtn   = { r - S(40), by, r, by + btnH };  r -= S(40) + S(8);
+    m_rcThemeBtn     = { r - S(140), by, r, by + btnH }; r -= S(140) + S(8);
+    m_rcZoomInBtn    = { r - S(36), by, r, by + btnH };  r -= S(36) + S(4);
+    m_rcZoomResetBtn = { r - S(64), by, r, by + btnH };  r -= S(64) + S(4);
+    m_rcZoomOutBtn   = { r - S(36), by, r, by + btnH };
 
-    int themeW = S(116);
-    m_rcThemeBtn = { rightCursor - themeW, btnPadY, rightCursor, btnBottom };
-    rightCursor -= (themeW + S(8));
+    // Central grey canvas: search field + white card holding the list
+    int cx0 = SidebarW() + S(16);
+    int cx1 = w - RightDockW() - S(16);
+    if (cx1 < cx0 + S(240)) cx1 = cx0 + S(240);
+    int cy0 = HeaderH() + S(16);
+    m_rcSearchBox = { cx0, cy0, cx1, cy0 + S(40) };
 
-    int zoomBtnW = S(28);
-    int zoomLblW = S(48);
-    m_rcZoomInBtn    = { rightCursor - zoomBtnW, btnPadY, rightCursor, btnBottom };
-    rightCursor -= (zoomBtnW + S(2));
-    m_rcZoomResetBtn = { rightCursor - zoomLblW, btnPadY, rightCursor, btnBottom };
-    rightCursor -= (zoomLblW + S(2));
-    m_rcZoomOutBtn   = { rightCursor - zoomBtnW, btnPadY, rightCursor, btnBottom };
-    rightCursor -= (zoomBtnW + S(10));
-
-    int searchW = S(245);
-    int searchX = rightCursor - searchW;
-    if (searchX < m_rcTabCleaner.right + S(12)) {
-        searchX = m_rcTabCleaner.right + S(12);
-        searchW = std::max(S(110), rightCursor - searchX);
-    }
+    int cardTop    = m_rcSearchBox.bottom + S(12);
+    int cardBottom = h - StatusBarH() - S(16);
+    if (cardBottom < cardTop + S(120)) cardBottom = cardTop + S(120);
+    m_rcListCard = { cx0, cardTop, cx1, cardBottom };
 
     if (m_hSearchEdit) {
-        int editH = S(20);
-        int editY = (topH - editH) / 2 + S(1);
-        ::MoveWindow(m_hSearchEdit, searchX + S(28), editY, std::max(S(60), searchW - S(36)), editH, TRUE);
+        int editH = S(22);
+        ::MoveWindow(m_hSearchEdit, cx0 + S(38), cy0 + (S(40) - editH) / 2,
+                     std::max(S(60), (cx1 - cx0) - S(50)), editH, TRUE);
     }
-
-    int dockW = RightDockW();
-    int listW = (dockW > 0) ? (w - dockW - 1) : w;
-    int listH = h - HeaderH() - StatusBarH();
-    if (listW < S(200)) listW = S(200);
-    if (listH < S(100)) listH = S(100);
-
     if (m_hListView) {
-        ::MoveWindow(m_hListView, 0, HeaderH(), listW, listH, TRUE);
+        int inset = S(6);
+        ::MoveWindow(m_hListView, cx0 + inset, cardTop + inset,
+                     (cx1 - cx0) - inset * 2, (cardBottom - cardTop) - inset * 2, TRUE);
+        UpdateColumnHeaders();
     }
 
     ::InvalidateRect(m_hWnd, nullptr, FALSE);
@@ -488,8 +526,11 @@ void MainWindow::UpdateLayout() {
 void MainWindow::SwitchAppMode(AppMode newMode) {
     if (m_appMode == newMode) return;
     m_appMode = newMode;
+    m_hoveredRibbonIdx = -1;
+    m_hoveredBannerIdx = -1;
 
     RebuildRibbonForMode();
+    UpdateLayout();
 
     if (m_hListView) {
         DWORD exStyle = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_SUBITEMIMAGES | LVS_EX_HEADERDRAGDROP;
@@ -520,6 +561,19 @@ void MainWindow::SwitchAppMode(AppMode newMode) {
 void MainWindow::UpdateColumnHeaders() {
     if (!m_hListView) return;
 
+    // Fit the 6 columns to the list card width (no horizontal scrollbar), keeping their proportions
+    RECT rcList = {};
+    ::GetClientRect(m_hListView, &rcList);
+    int avail = (rcList.right - rcList.left) - ::GetSystemMetricsForDpi(SM_CXVSCROLL, ::GetDpiForWindow(m_hListView)) - 2;
+    auto fit = [&](const int (&base)[6], int (&out)[6]) {
+        int total = 0;
+        for (int v : base) total += v;
+        double k = (avail > S(300) && total > 0) ? (double)avail / total : 1.0;
+        int used = 0;
+        for (int i = 0; i < 6; ++i) { out[i] = (int)(base[i] * k); used += out[i]; }
+        if (k != 1.0) out[0] += avail - used;
+    };
+
     if (m_appMode == AppMode::Uninstaller) {
         const wchar_t* baseTitles[6] = {
             TR(L"Nom du programme", L"Program Name"),
@@ -529,7 +583,9 @@ void MainWindow::UpdateColumnHeaders() {
             TR(L"Installé le",      L"Installed On"),
             TR(L"Type / Arch.",     L"Type / Arch.")
         };
-        const int widths[6] = { S(320), S(210), S(120), S(105), S(115), S(120) };
+        const int base[6] = { S(320), S(210), S(120), S(105), S(115), S(120) };
+        int widths[6] = {};
+        fit(base, widths);
         for (int i = 0; i < 6; ++i) {
             std::wstring title = baseTitles[i];
             if (i == m_sortColumn) {
@@ -550,7 +606,9 @@ void MainWindow::UpdateColumnHeaders() {
             TR(L"Emplacement complet", L"Full Path"),
             TR(L"Détails",             L"Details")
         };
-        const int widths[6] = { S(250), S(180), S(105), S(80), S(280), S(180) };
+        const int base[6] = { S(250), S(180), S(105), S(80), S(280), S(180) };
+        int widths[6] = {};
+        fit(base, widths);
         for (int i = 0; i < 6; ++i) {
             LVCOLUMNW col = {};
             col.mask    = LVCF_TEXT | LVCF_WIDTH;
@@ -795,6 +853,9 @@ void MainWindow::ApplyCleanerFilter() {
 
 void MainWindow::PopulateCleanerListView() {
     if (!m_hListView || m_appMode != AppMode::SystemCleaner) return;
+    // Inserting a row fires LVN_ITEMCHANGED with the box still unchecked: syncing then would
+    // overwrite every item's default "checked" state before ListView_SetCheckState applies it.
+    m_populatingCleaner = true;
     ::SendMessageW(m_hListView, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(m_hListView);
 
@@ -827,6 +888,7 @@ void MainWindow::PopulateCleanerListView() {
     if (!m_filteredCleanerIndices.empty()) {
         ListView_SetItemState(m_hListView, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     }
+    m_populatingCleaner = false;
 
     ::SendMessageW(m_hListView, WM_SETREDRAW, TRUE, 0);
     ::InvalidateRect(m_hListView, nullptr, TRUE);
@@ -873,6 +935,8 @@ LRESULT MainWindow::OnListViewCustomDraw(LPNMLVCUSTOMDRAW lvcd) {
         }
 
         if (isSelected) {
+            // Draw our own accent-soft selection instead of the system highlight
+            lvcd->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
             lvcd->clrTextBk = m_theme.accentSoft;
             lvcd->clrText   = m_theme.isDark ? RGB(255, 255, 255) : m_theme.text;
         } else if (isOrphan) {
@@ -906,128 +970,164 @@ void MainWindow::DrawTopbar(Gdiplus::Graphics& g, int width) {
     Gdiplus::SolidBrush panelBrush(ToGdip(m_theme.panel));
     g.FillRectangle(&panelBrush, 0, 0, width, topH);
 
-    Gdiplus::Pen borderPen(ToGdip(m_theme.border), 1.0f);
-    g.DrawLine(&borderPen, 0, topH - 1, width, topH - 1);
-
-    // 1. TechNapa Logo + Clean Application Title
-    DrawTechNapaLogo(g, SF(26.0f), topH * 0.5f, SF(13.5f), m_theme);
-
-    Gdiplus::FontFamily ff(L"Segoe UI");
-    Gdiplus::Font fontTitle(&ff, SF(14.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontTab(&ff, SF(12.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontSub(&ff, SF(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::SolidBrush textBrush(ToGdip(m_theme.text));
-    Gdiplus::SolidBrush mutedBrush(ToGdip(m_theme.muted));
+    Gdiplus::FontFamily ffR(UiFontFamily());
+    Gdiplus::FontFamily ffS(UiFontFamily(true));
+    Gdiplus::Font fontBtn(&ffR, SF(13.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontBtnSemi(&ffS, SF(13.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
     Gdiplus::StringFormat sfCenter;
     sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
     sfCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfCenter.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    Gdiplus::StringFormat sfLeft;
+    sfLeft.SetAlignment(Gdiplus::StringAlignmentNear);
+    sfLeft.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfLeft.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
 
-    Gdiplus::StringFormat sfLeftVCenter;
-    sfLeftVCenter.SetAlignment(Gdiplus::StringAlignmentNear);
-    sfLeftVCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    // 1. Logo tile: 40 px, radius 11, accent fill, white stroke pictogram (box being removed)
+    Gdiplus::RectF tile(SF(18.0f), (topH - SF(40.0f)) * 0.5f, SF(40.0f), SF(40.0f));
+    Gdiplus::SolidBrush accentBrush(ToGdip(m_theme.accent));
+    FillRoundedRect(g, tile, SF(11.0f), accentBrush);
+    {
+        float cx = tile.X + tile.Width * 0.5f;
+        float cy = tile.Y + tile.Height * 0.5f + SF(1.0f);
+        Gdiplus::Pen p(ToGdip(m_theme.accentText), SF(2.0f));
+        p.SetStartCap(Gdiplus::LineCapRound);
+        p.SetEndCap(Gdiplus::LineCapRound);
+        p.SetLineJoin(Gdiplus::LineJoinRound);
+        Gdiplus::PointF lid[4] = { {cx - SF(9.0f), cy - SF(3.0f)}, {cx - SF(6.5f), cy - SF(8.0f)},
+                                   {cx + SF(6.5f), cy - SF(8.0f)}, {cx + SF(9.0f), cy - SF(3.0f)} };
+        g.DrawLines(&p, lid, 4);
+        Gdiplus::RectF box(cx - SF(8.0f), cy - SF(3.0f), SF(16.0f), SF(11.0f));
+        DrawRoundedRect(g, box, SF(2.0f), p);
+        g.DrawLine(&p, cx - SF(3.5f), cy + SF(2.5f), cx + SF(3.5f), cy + SF(2.5f));
+    }
 
-    Gdiplus::RectF rcAppTitle(SF(48.0f), 0.0f, SF(120.0f), (float)topH);
-    g.DrawString(L"TNUninstaller", -1, &fontTitle, rcAppTitle, &sfLeftVCenter, &textBrush);
+    // 2. Thin separator
+    float sepX = tile.GetRight() + SF(16.0f);
+    Gdiplus::Pen sepPen(ToGdip(m_theme.cardBorder), 1.0f);
+    g.DrawLine(&sepPen, sepX, topH * 0.5f - SF(14.0f), sepX, topH * 0.5f + SF(14.0f));
 
-    // Separator pipe
-    Gdiplus::Pen sepPen(ToGdip(m_theme.borderStrong), 1.0f);
-    g.DrawLine(&sepPen, S(162), S(12), S(162), topH - S(12));
+    // 3. Segmented control: grey rounded container, active segment white
+    {
+        int pad = S(4);
+        Gdiplus::RectF cont((float)(m_rcTabUninstaller.left - pad), (float)(m_rcTabUninstaller.top - pad),
+                            (float)(m_rcTabCleaner.right - m_rcTabUninstaller.left + pad * 2),
+                            (float)(m_rcTabUninstaller.bottom - m_rcTabUninstaller.top + pad * 2));
+        Gdiplus::SolidBrush pillBrush(ToGdip(m_theme.pill));
+        FillRoundedRect(g, cont, SF(12.0f), pillBrush);
 
-    // 2. Top-level Mode Switcher Tabs (Désinstalleur | Nettoyage Système)
-    auto drawModeTab = [&](const RECT& rcTab, const wchar_t* label, bool active) {
-        Gdiplus::RectF rf((float)rcTab.left, (float)rcTab.top, (float)(rcTab.right - rcTab.left), (float)(rcTab.bottom - rcTab.top));
-        if (active) {
-            Gdiplus::SolidBrush bg(ToGdip(m_theme.accent));
-            FillRoundedRect(g, rf, SF(5.0f), bg);
-            Gdiplus::SolidBrush fg(Gdiplus::Color(255, 255, 255, 255));
-            g.DrawString(label, -1, &fontTab, rf, &sfCenter, &fg);
+        auto drawSeg = [&](const RECT& rs, const wchar_t* label, bool active, bool hovered) {
+            Gdiplus::RectF rf((float)rs.left, (float)rs.top, (float)(rs.right - rs.left), (float)(rs.bottom - rs.top));
+            if (active) {
+                FillRoundedRect(g, rf, SF(9.0f), panelBrush);
+            } else if (hovered) {
+                Gdiplus::SolidBrush hb(ToGdip(m_theme.pillHover));
+                FillRoundedRect(g, rf, SF(9.0f), hb);
+            }
+            Gdiplus::SolidBrush tb(ToGdip(active ? m_theme.text : m_theme.muted));
+            g.DrawString(label, -1, active ? &fontBtnSemi : &fontBtn, rf, &sfCenter, &tb);
+        };
+        drawSeg(m_rcTabUninstaller, TR(L"Désinstalleur", L"Uninstaller"),
+                m_appMode == AppMode::Uninstaller, m_hoverTopId == TOP_TAB_UNINST);
+        drawSeg(m_rcTabCleaner, TR(L"Nettoyage système", L"System Cleaner"),
+                m_appMode == AppMode::SystemCleaner, m_hoverTopId == TOP_TAB_CLEANER);
+    }
+
+    // 4. Pill buttons (grey, borderless, radius 10)
+    Gdiplus::SolidBrush textBrush(ToGdip(m_theme.text));
+    auto pillRect = [&](const RECT& rb, bool hovered) {
+        Gdiplus::RectF rf((float)rb.left, (float)rb.top, (float)(rb.right - rb.left), (float)(rb.bottom - rb.top));
+        Gdiplus::SolidBrush b(ToGdip(hovered ? m_theme.pillHover : m_theme.pill));
+        FillRoundedRect(g, rf, SF(10.0f), b);
+        return rf;
+    };
+    Gdiplus::Pen iconPen(ToGdip(m_theme.text), SF(1.8f));
+    iconPen.SetStartCap(Gdiplus::LineCapRound);
+    iconPen.SetEndCap(Gdiplus::LineCapRound);
+    iconPen.SetLineJoin(Gdiplus::LineJoinRound);
+
+    {
+        Gdiplus::RectF r1 = pillRect(m_rcZoomOutBtn, m_hoverTopId == TOP_ZOOM_OUT);
+        g.DrawString(L"−", -1, &fontBtnSemi, r1, &sfCenter, &textBrush);
+        Gdiplus::RectF r2 = pillRect(m_rcZoomResetBtn, m_hoverTopId == TOP_ZOOM_RESET);
+        std::wstring pct = std::to_wstring(static_cast<int>(std::round(m_zoomFactor * 100.0f))) + L" %";
+        g.DrawString(pct.c_str(), -1, &fontBtn, r2, &sfCenter, &textBrush);
+        Gdiplus::RectF r3 = pillRect(m_rcZoomInBtn, m_hoverTopId == TOP_ZOOM_IN);
+        g.DrawString(L"+", -1, &fontBtnSemi, r3, &sfCenter, &textBrush);
+    }
+    {
+        // Theme pill: moon -> "Thème sombre" when light, sun -> "Thème clair" when dark
+        Gdiplus::RectF rf = pillRect(m_rcThemeBtn, m_hoverTopId == TOP_THEME);
+        float icx = rf.X + SF(20.0f);
+        float icy = rf.Y + rf.Height * 0.5f;
+        if (!m_theme.isDark) {
+            // Crescent = big circle minus a smaller circle offset to the upper right (Feather "moon")
+            const double kPi = 3.14159265358979;
+            double r1 = 6.5, r2 = 5.2, ox = 3.4, oy = -3.4;
+            double d = std::sqrt(ox * ox + oy * oy);
+            double a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+            double phi = std::atan2(oy, ox) * 180.0 / kPi;               // direction of the bite
+            double alpha = std::acos(a / r1) * 180.0 / kPi;              // half-angle of the bite on circle 1
+            double hx = std::cos((phi - alpha) * kPi / 180.0) * r1 - ox; // second intersection seen from circle 2
+            double hy = std::sin((phi - alpha) * kPi / 180.0) * r1 - oy;
+            double beta = std::atan2(hy, hx) * 180.0 / kPi;
+            double gamma = std::acos((d - a) / r2) * 180.0 / kPi;        // half-angle of the inner arc on circle 2
+            Gdiplus::GraphicsPath moon;
+            moon.AddArc(icx - SF((float)r1), icy - SF((float)r1), SF((float)(r1 * 2)), SF((float)(r1 * 2)),
+                        (float)(phi + alpha), (float)(360.0 - 2.0 * alpha));
+            moon.AddArc(icx + SF((float)(ox - r2)), icy + SF((float)(oy - r2)), SF((float)(r2 * 2)), SF((float)(r2 * 2)),
+                        (float)beta, (float)(-2.0 * gamma));
+            moon.CloseFigure();
+            g.DrawPath(&iconPen, &moon);
         } else {
-            Gdiplus::SolidBrush bg(ToGdip(m_theme.panelAlt));
-            Gdiplus::Pen bd(ToGdip(m_theme.border), 1.0f);
-            FillRoundedRect(g, rf, SF(5.0f), bg);
-            DrawRoundedRect(g, rf, SF(5.0f), bd);
-            g.DrawString(label, -1, &fontSub, rf, &sfCenter, &textBrush);
+            g.DrawEllipse(&iconPen, icx - SF(3.5f), icy - SF(3.5f), SF(7.0f), SF(7.0f));
+            for (int i = 0; i < 8; ++i) {
+                float a = i * 3.14159265f / 4.0f;
+                g.DrawLine(&iconPen, icx + std::cos(a) * SF(5.8f), icy + std::sin(a) * SF(5.8f),
+                                     icx + std::cos(a) * SF(7.6f), icy + std::sin(a) * SF(7.6f));
+            }
         }
-    };
-
-    drawModeTab(m_rcTabUninstaller, TR(L"Désinstalleur",     L"Uninstaller"),    m_appMode == AppMode::Uninstaller);
-    drawModeTab(m_rcTabCleaner,     TR(L"Nettoyage Système", L"System Cleaner"), m_appMode == AppMode::SystemCleaner);
-
-    // 3. Search Box Frame
-    int searchRight = m_rcZoomOutBtn.left - S(10);
-    int searchW     = S(245);
-    int searchX     = searchRight - searchW;
-    if (searchX < m_rcTabCleaner.right + S(12)) {
-        searchX = m_rcTabCleaner.right + S(12);
-        searchW = std::max(S(110), searchRight - searchX);
+        Gdiplus::RectF rt(rf.X + SF(34.0f), rf.Y, rf.Width - SF(40.0f), rf.Height);
+        g.DrawString(m_theme.isDark ? TR(L"Thème clair", L"Light theme") : TR(L"Thème sombre", L"Dark theme"),
+                     -1, &fontBtn, rt, &sfLeft, &textBrush);
     }
-    Gdiplus::RectF rcSearch((float)searchX, (float)S(8), (float)searchW, (float)(topH - S(16)));
-    Gdiplus::SolidBrush searchBgBrush(ToGdip(m_theme.panelAlt));
-    Gdiplus::Pen searchBorderPen(ToGdip(m_theme.borderStrong), 1.0f);
-    FillRoundedRect(g, rcSearch, SF(5.0f), searchBgBrush);
-    DrawRoundedRect(g, rcSearch, SF(5.0f), searchBorderPen);
-
-    Gdiplus::Pen iconPen(ToGdip(m_theme.muted), SF(1.6f));
-    float magCy = topH * 0.5f - SF(1.0f);
-    g.DrawEllipse(&iconPen, (float)searchX + SF(9.0f), magCy - SF(5.0f), SF(9.5f), SF(9.5f));
-    g.DrawLine(&iconPen, (float)searchX + SF(17.0f), magCy + SF(3.0f), (float)searchX + SF(21.0f), magCy + SF(7.0f));
-
-    // 4. UI Scale Controls (A- | 120% | A+)
-    auto drawSmallTopBtn = [&](const RECT& rBtn, const std::wstring& txt) {
-        Gdiplus::RectF rf((float)rBtn.left, (float)rBtn.top, (float)(rBtn.right - rBtn.left), (float)(rBtn.bottom - rBtn.top));
-        Gdiplus::SolidBrush bg(ToGdip(m_theme.panelAlt));
-        Gdiplus::Pen bd(ToGdip(m_theme.border), 1.0f);
-        FillRoundedRect(g, rf, SF(4.0f), bg);
-        DrawRoundedRect(g, rf, SF(4.0f), bd);
-        g.DrawString(txt.c_str(), -1, &fontSub, rf, &sfCenter, &textBrush);
-    };
-    int pct = static_cast<int>(std::round(m_zoomFactor * 100.0f));
-    drawSmallTopBtn(m_rcZoomOutBtn,   L"A-");
-    drawSmallTopBtn(m_rcZoomResetBtn, std::to_wstring(pct) + L"%");
-    drawSmallTopBtn(m_rcZoomInBtn,    L"A+");
-
-    // 5. Theme Toggle Button
-    Gdiplus::RectF rcTheme((float)m_rcThemeBtn.left, (float)m_rcThemeBtn.top,
-                           (float)(m_rcThemeBtn.right - m_rcThemeBtn.left),
-                           (float)(m_rcThemeBtn.bottom - m_rcThemeBtn.top));
-    Gdiplus::SolidBrush themeBg(ToGdip(m_hoverThemeBtn ? m_theme.panelHover : m_theme.panelAlt));
-    Gdiplus::Pen themePen(ToGdip(m_theme.border), 1.0f);
-    FillRoundedRect(g, rcTheme, SF(5.0f), themeBg);
-    DrawRoundedRect(g, rcTheme, SF(5.0f), themePen);
-
-    const wchar_t* themeLabel = m_theme.isDark
-        ? TR(L"Thème : Sombre", L"Theme: Dark")
-        : TR(L"Thème : Clair",  L"Theme: Light");
-    g.DrawString(themeLabel, -1, &fontSub, rcTheme, &sfCenter, &textBrush);
-
-    // 6. Options Button (Gear vector icon + Options label)
-    Gdiplus::RectF rcOpt((float)m_rcOptionsBtn.left, (float)m_rcOptionsBtn.top,
-                         (float)(m_rcOptionsBtn.right - m_rcOptionsBtn.left),
-                         (float)(m_rcOptionsBtn.bottom - m_rcOptionsBtn.top));
-    Gdiplus::SolidBrush optBg(ToGdip(m_hoverOptionsBtn ? m_theme.panelHover : m_theme.panelAlt));
-    Gdiplus::Pen optPen(ToGdip(m_hoverOptionsBtn ? m_theme.accent : m_theme.borderStrong), 1.0f);
-    FillRoundedRect(g, rcOpt, SF(5.0f), optBg);
-    DrawRoundedRect(g, rcOpt, SF(5.0f), optPen);
-
-    float gcx = rcOpt.X + SF(18.0f);
-    float gcy = rcOpt.Y + rcOpt.Height * 0.5f;
-    Gdiplus::Pen gearIconPen(ToGdip(m_hoverOptionsBtn ? m_theme.accent : m_theme.text), SF(1.5f));
-    g.DrawEllipse(&gearIconPen, gcx - SF(4.5f), gcy - SF(4.5f), SF(9.0f), SF(9.0f));
-    for (int i = 0; i < 8; ++i) {
-        float a = i * 3.14159265f / 4.0f;
-        g.DrawLine(&gearIconPen,
-            gcx + std::cos(a) * SF(4.5f), gcy + std::sin(a) * SF(4.5f),
-            gcx + std::cos(a) * SF(6.8f), gcy + std::sin(a) * SF(6.8f));
+    {
+        // Settings pill: gear icon only
+        Gdiplus::RectF rf = pillRect(m_rcOptionsBtn, m_hoverTopId == TOP_OPTIONS);
+        float gcx = rf.X + rf.Width * 0.5f;
+        float gcy = rf.Y + rf.Height * 0.5f;
+        g.DrawEllipse(&iconPen, gcx - SF(3.0f), gcy - SF(3.0f), SF(6.0f), SF(6.0f));
+        g.DrawEllipse(&iconPen, gcx - SF(6.0f), gcy - SF(6.0f), SF(12.0f), SF(12.0f));
+        for (int i = 0; i < 8; ++i) {
+            float a = i * 3.14159265f / 4.0f;
+            g.DrawLine(&iconPen, gcx + std::cos(a) * SF(6.0f), gcy + std::sin(a) * SF(6.0f),
+                                 gcx + std::cos(a) * SF(8.2f), gcy + std::sin(a) * SF(8.2f));
+        }
     }
-    Gdiplus::RectF rcOptText(rcOpt.X + SF(28.0f), rcOpt.Y, rcOpt.Width - SF(32.0f), rcOpt.Height);
-    g.DrawString(TR(L"Options", L"Options"), -1, &fontTab, rcOptText, &sfLeftVCenter, &textBrush);
+
+    // 5. Single primary button (accent)
+    {
+        Gdiplus::RectF rf((float)m_rcPrimaryBtn.left, (float)m_rcPrimaryBtn.top,
+                          (float)(m_rcPrimaryBtn.right - m_rcPrimaryBtn.left), (float)(m_rcPrimaryBtn.bottom - m_rcPrimaryBtn.top));
+        Gdiplus::SolidBrush b(ToGdip(m_hoverTopId == TOP_PRIMARY ? m_theme.accentHover : m_theme.accent));
+        FillRoundedRect(g, rf, SF(8.0f), b);
+        int cmd = (m_appMode == AppMode::Uninstaller) ? IDM_ACT_UNINSTALL : IDM_CLEAN_EXECUTE;
+        const wchar_t* label = (m_appMode == AppMode::Uninstaller)
+            ? TR(L"Désinstaller", L"Uninstall")
+            : TR(L"Nettoyer la sélection", L"Clean Selected");
+        DrawRibbonVectorIcon(g, cmd, rf.X + SF(24.0f), rf.Y + rf.Height * 0.5f, ToGdip(m_theme.accentText));
+        Gdiplus::SolidBrush tb(ToGdip(m_theme.accentText));
+        Gdiplus::RectF rt(rf.X + SF(40.0f), rf.Y, rf.Width - SF(48.0f), rf.Height);
+        g.DrawString(label, -1, &fontBtnSemi, rt, &sfLeft, &tb);
+    }
 }
 
 void MainWindow::DrawRibbonVectorIcon(Gdiplus::Graphics& g, int cmdId, float cx, float cy, const Gdiplus::Color& col) {
-    Gdiplus::Pen pen(col, SF(1.7f));
+    Gdiplus::Pen pen(col, SF(1.8f));
     pen.SetStartCap(Gdiplus::LineCapRound);
     pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
 
     auto s = [&](float v) { return v * m_scale; };
 
@@ -1091,6 +1191,7 @@ void MainWindow::DrawRibbonVectorIcon(Gdiplus::Graphics& g, int cmdId, float cx,
         break;
     case IDM_EXP_INSTALL_DIR:
     case IDM_CLEAN_PICK_DIR:
+    case IDM_CLEAN_OPEN_DIR:
         g.DrawRectangle(&pen, cx - s(6.5f), cy - s(3.5f), s(13.0f), s(9.5f));
         g.DrawLine(&pen, cx - s(6.5f), cy - s(5.5f), cx - s(1.5f), cy - s(5.5f));
         g.DrawLine(&pen, cx - s(1.5f), cy - s(5.5f), cx + s(0.5f), cy - s(3.5f));
@@ -1126,26 +1227,195 @@ void MainWindow::DrawRibbonVectorIcon(Gdiplus::Graphics& g, int cmdId, float cx,
     }
 }
 
-void MainWindow::DrawRibbon(Gdiplus::Graphics& g, int width) {
-    int topH = TopbarH();
-    int ribH = RibbonH();
-    int hdrH = HeaderH();
+int MainWindow::HitTopbar(POINT pt) const {
+    if (::PtInRect(&m_rcZoomOutBtn, pt))     return TOP_ZOOM_OUT;
+    if (::PtInRect(&m_rcZoomResetBtn, pt))   return TOP_ZOOM_RESET;
+    if (::PtInRect(&m_rcZoomInBtn, pt))      return TOP_ZOOM_IN;
+    if (::PtInRect(&m_rcThemeBtn, pt))       return TOP_THEME;
+    if (::PtInRect(&m_rcOptionsBtn, pt))     return TOP_OPTIONS;
+    if (::PtInRect(&m_rcPrimaryBtn, pt))     return TOP_PRIMARY;
+    if (::PtInRect(&m_rcTabUninstaller, pt)) return TOP_TAB_UNINST;
+    if (::PtInRect(&m_rcTabCleaner, pt))     return TOP_TAB_CLEANER;
+    return TOP_NONE;
+}
 
-    Gdiplus::SolidBrush ribbonBg(ToGdip(m_theme.panelAlt));
-    g.FillRectangle(&ribbonBg, 0, topH, width, ribH);
+void MainWindow::DrawBanner(Gdiplus::Graphics& g, int width) {
+    float y0 = (float)TopbarH();
+    float bh = (float)BannerH();
+    Gdiplus::SolidBrush bg(ToGdip(m_theme.banner));
+    g.FillRectangle(&bg, 0.0f, y0, (float)width, bh);
+    Gdiplus::Pen line(ToGdip(m_theme.bannerLine), 1.0f);
+    g.DrawLine(&line, 0.0f, y0 + bh - 1.0f, (float)width, y0 + bh - 1.0f);
 
-    Gdiplus::Pen borderPen(ToGdip(m_theme.border), 1.0f);
-    g.DrawLine(&borderPen, 0, hdrH - 1, width, hdrH - 1);
+    Gdiplus::FontFamily ffR(UiFontFamily());
+    Gdiplus::Font fontMeta(&ffR, SF(11.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontMsg(&ffR, SF(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush mutedBr(ToGdip(m_theme.bannerMuted));
+    Gdiplus::SolidBrush textBr(ToGdip(m_theme.bannerText));
 
-    Gdiplus::FontFamily ff(L"Segoe UI");
-    Gdiplus::Font fontBtn(&ff, SF(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::Font fontBtnBold(&ff, SF(11.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontGroup(&ff, SF(9.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::StringFormat sfLeft;
+    sfLeft.SetAlignment(Gdiplus::StringAlignmentNear);
+    sfLeft.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfLeft.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    sfLeft.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
 
-    Gdiplus::StringFormat sfCenter;
-    sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
-    sfCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    // Left: discreet meta
+    std::wstring meta;
+    if (m_appMode == AppMode::Uninstaller) {
+        size_t desk = 0, store = 0, orph = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
+            for (const auto& it : m_allItems) {
+                if (it.category == AppCategory::DesktopApp) ++desk; else ++store;
+                if (it.isTracedOnly) ++orph;
+            }
+        }
+        meta = std::to_wstring(desk) + TRS(L" programmes bureau · ", L" desktop apps · ") +
+               std::to_wstring(store) + TRS(L" Store · ", L" Store · ") +
+               std::to_wstring(orph) + TRS(L" orphelin(s)", L" orphaned");
+    } else {
+        meta = TRS(L"Disque ", L"Drive ") + m_diskSpace.driveRoot + L" · " + FormatBytes(m_diskSpace.freeBytes) +
+               TRS(L" libres sur ", L" free of ") + FormatBytes(m_diskSpace.totalBytes);
+    }
+    float metaW = std::min(SF(340.0f), width * 0.30f);
+    g.DrawString(meta.c_str(), -1, &fontMeta, Gdiplus::RectF(SF(18.0f), y0, metaW, bh), &sfLeft, &mutedBr);
 
+    // Right: transparent banner buttons (text + icon grey, light fill on hover only)
+    float rx = (float)width - SF(18.0f);
+    float btnH = SF(26.0f);
+    float btnY = y0 + (bh - btnH) * 0.5f;
+    for (int i = (int)m_bannerButtons.size() - 1; i >= 0; --i) {
+        auto& b = m_bannerButtons[i];
+        Gdiplus::RectF measured;
+        g.MeasureString(b.label.c_str(), -1, &fontMsg, Gdiplus::PointF(0, 0), &measured);
+        float bw = SF(12.0f) + SF(14.0f) + SF(6.0f) + measured.Width + SF(10.0f);
+        Gdiplus::RectF rf(rx - bw, btnY, bw, btnH);
+        b.bounds = { (LONG)rf.X, (LONG)rf.Y, (LONG)rf.GetRight(), (LONG)rf.GetBottom() };
+        bool hov = (i == m_hoveredBannerIdx);
+        if (hov) {
+            Gdiplus::SolidBrush hb(ToGdip(m_theme.bannerHover));
+            FillRoundedRect(g, rf, SF(8.0f), hb);
+        }
+        COLORREF fg = hov ? m_theme.bannerText : m_theme.bannerMuted;
+        DrawRibbonVectorIcon(g, b.cmdId, rf.X + SF(12.0f) + SF(7.0f), rf.Y + btnH * 0.5f, ToGdip(fg));
+        Gdiplus::SolidBrush tb(ToGdip(fg));
+        g.DrawString(b.label.c_str(), -1, &fontMsg, Gdiplus::RectF(rf.X + SF(32.0f), rf.Y, measured.Width + SF(4.0f), btnH), &sfLeft, &tb);
+        rx -= bw + SF(4.0f);
+    }
+
+    // Center: status dot (6 px) + message (12 px) + thin progress bar (4 px) while busy
+    bool busy = IsBusy();
+    Gdiplus::RectF msgSize;
+    g.MeasureString(m_statusEngineText.c_str(), -1, &fontMsg, Gdiplus::PointF(0, 0), &msgSize);
+    float barW = busy ? SF(90.0f) : 0.0f;
+    float total = SF(6.0f) + SF(8.0f) + msgSize.Width + (busy ? SF(10.0f) + barW : 0.0f);
+    float minX = SF(18.0f) + metaW + SF(12.0f);
+    float maxX = rx - SF(12.0f);
+    float sx = std::max(minX, (width - total) * 0.5f);
+    if (sx + total > maxX) sx = std::max(minX, maxX - total);
+    float cy = y0 + bh * 0.5f;
+
+    Gdiplus::SolidBrush dot(ToGdip(busy ? m_theme.accent : m_theme.success));
+    g.FillEllipse(&dot, sx, cy - SF(3.0f), SF(6.0f), SF(6.0f));
+    float msgX = sx + SF(14.0f);
+    float msgW = std::max(0.0f, std::min(msgSize.Width + SF(2.0f), maxX - msgX - (busy ? SF(10.0f) + barW : 0.0f)));
+    g.DrawString(m_statusEngineText.c_str(), -1, &fontMsg, Gdiplus::RectF(msgX, y0, msgW, bh), &sfLeft, &textBr);
+
+    if (busy) {
+        Gdiplus::RectF track(msgX + msgW + SF(10.0f), cy - SF(2.0f), barW, SF(4.0f));
+        Gdiplus::SolidBrush trackBr(ToGdip(m_theme.bannerIsDefault ? m_theme.pill : m_theme.bannerLine));
+        FillRoundedRect(g, track, SF(2.0f), trackBr);
+        float segW = barW * 0.35f;
+        float travel = barW + segW;
+        float pos = std::fmod(m_progressPhase * SF(3.0f), travel) - segW;
+        float l = std::max(track.X, track.X + pos);
+        float r = std::min(track.GetRight(), track.X + pos + segW);
+        if (r > l + 1.0f) {
+            Gdiplus::SolidBrush segBr(ToGdip(m_theme.accent));
+            FillRoundedRect(g, Gdiplus::RectF(l, track.Y, r - l, track.Height), SF(2.0f), segBr);
+        }
+    }
+}
+
+void MainWindow::DrawCanvas(Gdiplus::Graphics& g) {
+    Gdiplus::SolidBrush panelBr(ToGdip(m_theme.panel));
+    Gdiplus::Pen cardPen(ToGdip(m_theme.cardBorder), 1.0f);
+
+    // Large white rounded search field (height 40, radius 10) with magnifier on the left
+    Gdiplus::RectF rs((float)m_rcSearchBox.left, (float)m_rcSearchBox.top,
+                      (float)(m_rcSearchBox.right - m_rcSearchBox.left - 1), (float)(m_rcSearchBox.bottom - m_rcSearchBox.top - 1));
+    FillRoundedRect(g, rs, SF(10.0f), panelBr);
+    DrawRoundedRect(g, rs, SF(10.0f), cardPen);
+    Gdiplus::Pen mag(ToGdip(m_theme.muted), SF(1.8f));
+    mag.SetStartCap(Gdiplus::LineCapRound);
+    mag.SetEndCap(Gdiplus::LineCapRound);
+    float mcx = rs.X + SF(20.0f);
+    float mcy = rs.Y + rs.Height * 0.5f;
+    g.DrawEllipse(&mag, mcx - SF(6.0f), mcy - SF(6.0f), SF(10.5f), SF(10.5f));
+    g.DrawLine(&mag, mcx + SF(3.2f), mcy + SF(3.2f), mcx + SF(6.5f), mcy + SF(6.5f));
+
+    // White card (radius 12, very soft border) holding the list
+    Gdiplus::RectF rc((float)m_rcListCard.left, (float)m_rcListCard.top,
+                      (float)(m_rcListCard.right - m_rcListCard.left - 1), (float)(m_rcListCard.bottom - m_rcListCard.top - 1));
+    FillRoundedRect(g, rc, SF(12.0f), panelBr);
+    DrawRoundedRect(g, rc, SF(12.0f), cardPen);
+}
+
+void MainWindow::DrawSidebar(Gdiplus::Graphics& g, const RECT& rcSide) {
+    float x = (float)rcSide.left;
+    float y = (float)rcSide.top;
+    float w = (float)(rcSide.right - rcSide.left);
+    float h = (float)(rcSide.bottom - rcSide.top);
+
+    Gdiplus::SolidBrush panelBr(ToGdip(m_theme.panel));
+    g.FillRectangle(&panelBr, x, y, w, h);
+    Gdiplus::Pen cardPen(ToGdip(m_theme.cardBorder), 1.0f);
+    g.DrawLine(&cardPen, x + w - 1.0f, y, x + w - 1.0f, y + h);
+
+    Gdiplus::FontFamily ffR(UiFontFamily());
+    Gdiplus::FontFamily ffS(UiFontFamily(true));
+    Gdiplus::Font fontTitle(&ffS, SF(17.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontItem(&ffR, SF(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontItemSemi(&ffS, SF(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontSub(&ffR, SF(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+
+    Gdiplus::StringFormat sfLeft;
+    sfLeft.SetAlignment(Gdiplus::StringAlignmentNear);
+    sfLeft.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfLeft.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    sfLeft.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    Gdiplus::StringFormat sfRight;
+    sfRight.SetAlignment(Gdiplus::StringAlignmentFar);
+    sfRight.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfRight.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+    // Header: semibold 17 px title + chevron, thin bottom line
+    float hdrH = SF(58.0f);
+    Gdiplus::SolidBrush textBr(ToGdip(m_theme.text));
+    Gdiplus::SolidBrush mutedBr(ToGdip(m_theme.muted));
+    const wchar_t* title = (m_appMode == AppMode::Uninstaller) ? TR(L"Programmes", L"Programs") : TR(L"Nettoyage", L"Cleanup");
+    g.DrawString(title, -1, &fontTitle, Gdiplus::RectF(x + SF(22.0f), y, w - SF(60.0f), hdrH), &sfLeft, &textBr);
+    {
+        Gdiplus::Pen chev(ToGdip(m_theme.text), SF(2.0f));
+        chev.SetStartCap(Gdiplus::LineCapRound);
+        chev.SetEndCap(Gdiplus::LineCapRound);
+        chev.SetLineJoin(Gdiplus::LineJoinRound);
+        float ccx = x + w - SF(28.0f);
+        float ccy = y + hdrH * 0.5f;
+        Gdiplus::PointF pts[3] = { {ccx - SF(6.0f), ccy - SF(3.0f)}, {ccx, ccy + SF(3.0f)}, {ccx + SF(6.0f), ccy - SF(3.0f)} };
+        g.DrawLines(&chev, pts, 3);
+    }
+    g.DrawLine(&cardPen, x, y + hdrH, x + w - 1.0f, y + hdrH);
+
+    // Active states + per-view counts
+    size_t cntDesk = 0, cntStore = 0, cntOrph = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
+        for (const auto& it : m_allItems) {
+            if (it.category == AppCategory::DesktopApp) ++cntDesk; else ++cntStore;
+            if (it.isTracedOnly) ++cntOrph;
+        }
+    }
     for (auto& btn : m_ribbonButtons) {
         if (m_appMode == AppMode::Uninstaller) {
             if (btn.cmdId == IDM_VIEW_DESKTOP) btn.isActive = (m_activeCategory == AppCategory::DesktopApp && !m_onlyOrphans);
@@ -1159,59 +1429,44 @@ void MainWindow::DrawRibbon(Gdiplus::Graphics& g, int width) {
         }
     }
 
-    int groupStartX = S(12);
+    g.SetClip(Gdiplus::RectF(x, y + hdrH + 1.0f, w - 1.0f, h - hdrH - 1.0f));
     for (size_t i = 0; i < m_ribbonButtons.size(); ++i) {
         const auto& btn = m_ribbonButtons[i];
-        bool hovered = ((int)i == m_hoveredRibbonIdx);
-
+        if (btn.groupLabelY >= 0) {
+            g.DrawString(btn.groupName.c_str(), -1, &fontSub,
+                         Gdiplus::RectF(x + SF(24.0f), (float)btn.groupLabelY, w - SF(48.0f), SF(26.0f)), &sfLeft, &mutedBr);
+        }
         Gdiplus::RectF r((float)btn.bounds.left, (float)btn.bounds.top,
-                         (float)(btn.bounds.right - btn.bounds.left),
-                         (float)(btn.bounds.bottom - btn.bounds.top));
-
+                         (float)(btn.bounds.right - btn.bounds.left), (float)(btn.bounds.bottom - btn.bounds.top));
+        bool hovered = ((int)i == m_hoveredRibbonIdx);
         if (btn.isActive) {
             Gdiplus::SolidBrush br(ToGdip(m_theme.accentSoft));
-            Gdiplus::Pen pen(ToGdip(m_theme.accent), SF(1.2f));
-            FillRoundedRect(g, r, SF(5.0f), br);
-            DrawRoundedRect(g, r, SF(5.0f), pen);
+            FillRoundedRect(g, r, SF(8.0f), br);
         } else if (hovered) {
-            Gdiplus::SolidBrush br(ToGdip(btn.isDanger ? m_theme.dangerSoft : m_theme.panelHover));
-            Gdiplus::Pen pen(ToGdip(btn.isDanger ? m_theme.danger : m_theme.borderStrong), 1.0f);
-            FillRoundedRect(g, r, SF(5.0f), br);
-            DrawRoundedRect(g, r, SF(5.0f), pen);
-        } else if (btn.isPrimary) {
-            Gdiplus::SolidBrush br(ToGdip(m_theme.panel));
-            Gdiplus::Pen pen(ToGdip(m_theme.border), 1.0f);
-            FillRoundedRect(g, r, SF(5.0f), br);
-            DrawRoundedRect(g, r, SF(5.0f), pen);
+            Gdiplus::SolidBrush br(ToGdip(m_theme.pill));
+            FillRoundedRect(g, r, SF(8.0f), br);
         }
 
-        Gdiplus::Color fgColor = ToGdip(m_theme.text);
-        if (btn.isActive || btn.isPrimary) fgColor = ToGdip(m_theme.accent);
-        if (btn.isDanger)                  fgColor = ToGdip(m_theme.danger);
+        COLORREF fg = m_theme.text;
+        if (btn.isDanger) fg = m_theme.danger;
+        if (btn.isActive) fg = m_theme.accent;
+        DrawRibbonVectorIcon(g, btn.cmdId, r.X + SF(20.0f), r.Y + r.Height * 0.5f, ToGdip(fg));
 
-        float iconCx = r.X + r.Width * 0.5f;
-        float iconCy = r.Y + SF(13.5f);
-        DrawRibbonVectorIcon(g, btn.cmdId, iconCx, iconCy, fgColor);
+        std::wstring count;
+        if (btn.cmdId == IDM_VIEW_DESKTOP) count = std::to_wstring(cntDesk);
+        if (btn.cmdId == IDM_VIEW_STORE)   count = std::to_wstring(cntStore);
+        if (btn.cmdId == IDM_VIEW_ORPHANS) count = std::to_wstring(cntOrph);
 
-        Gdiplus::RectF rcText(r.X + SF(2.0f), r.Y + SF(23.0f), r.Width - SF(4.0f), SF(19.0f));
-        Gdiplus::SolidBrush txtBr(fgColor);
-        g.DrawString(btn.label.c_str(), -1, (btn.isActive || btn.isPrimary) ? &fontBtnBold : &fontBtn, rcText, &sfCenter, &txtBr);
-
-        bool groupEnds = (i + 1 == m_ribbonButtons.size()) || (m_ribbonButtons[i + 1].groupName != btn.groupName);
-        if (groupEnds) {
-            int groupEndX = btn.bounds.right;
-            Gdiplus::RectF rcGrp((float)groupStartX, (float)(topH + S(51)), (float)(groupEndX - groupStartX), SF(17.0f));
-            Gdiplus::SolidBrush grpBr(ToGdip(m_theme.muted));
-            g.DrawString(btn.groupName.c_str(), -1, &fontGroup, rcGrp, &sfCenter, &grpBr);
-
-            if (i + 1 < m_ribbonButtons.size()) {
-                int sepX = groupEndX + S(9);
-                Gdiplus::Pen divPen(ToGdip(m_theme.border), 1.0f);
-                g.DrawLine(&divPen, sepX, topH + S(8), sepX, hdrH - S(8));
-                groupStartX = m_ribbonButtons[i + 1].bounds.left;
-            }
+        Gdiplus::SolidBrush fgBr(ToGdip(fg));
+        float countW = count.empty() ? 0.0f : SF(40.0f);
+        g.DrawString(btn.label.c_str(), -1, btn.isActive ? &fontItemSemi : &fontItem,
+                     Gdiplus::RectF(r.X + SF(40.0f), r.Y, r.Width - SF(48.0f) - countW, r.Height), &sfLeft, &fgBr);
+        if (!count.empty()) {
+            Gdiplus::SolidBrush cntBr(ToGdip(btn.isActive ? m_theme.accent : m_theme.muted));
+            g.DrawString(count.c_str(), -1, &fontSub, Gdiplus::RectF(r.GetRight() - SF(12.0f) - countW, r.Y, countW, r.Height), &sfRight, &cntBr);
         }
     }
+    g.ResetClip();
 }
 
 void MainWindow::DrawRightDockCleaner(Gdiplus::Graphics& g, const RECT& rcDock) {
@@ -1222,133 +1477,115 @@ void MainWindow::DrawRightDockCleaner(Gdiplus::Graphics& g, const RECT& rcDock) 
 
     Gdiplus::SolidBrush panelBr(ToGdip(m_theme.panel));
     g.FillRectangle(&panelBr, x, y, w, h);
+    Gdiplus::Pen cardPen(ToGdip(m_theme.cardBorder), 1.0f);
+    g.DrawLine(&cardPen, x, y, x, y + h);
 
-    Gdiplus::Pen borderPen(ToGdip(m_theme.border), 1.0f);
-    g.DrawLine(&borderPen, x, y, x, y + h);
-
-    Gdiplus::FontFamily ff(L"Segoe UI");
-    Gdiplus::Font fontHeader(&ff, SF(11.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontTitle(&ff, SF(14.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontLabel(&ff, SF(10.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontValue(&ff, SF(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::FontFamily ffR(UiFontFamily());
+    Gdiplus::FontFamily ffS(UiFontFamily(true));
+    Gdiplus::Font fontHeader(&ffS, SF(15.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontBig(&ffS, SF(17.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontLabel(&ffR, SF(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontValue(&ffR, SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontValueSemi(&ffS, SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
     Gdiplus::SolidBrush textBr(ToGdip(m_theme.text));
     Gdiplus::SolidBrush mutedBr(ToGdip(m_theme.muted));
     Gdiplus::SolidBrush accentBr(ToGdip(m_theme.accent));
     Gdiplus::SolidBrush successBr(ToGdip(m_theme.success));
+    Gdiplus::SolidBrush blockBr(ToGdip(m_theme.panelAlt));
+    Gdiplus::StringFormat sfWrap;
+    sfWrap.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
 
-    float hdrH = SF(34.0f);
-    Gdiplus::SolidBrush headerBg(ToGdip(m_theme.panelAlt));
-    g.FillRectangle(&headerBg, x + 1.0f, y, w - 1.0f, hdrH);
-    g.DrawLine(&borderPen, x, y + hdrH, x + w, y + hdrH);
-    g.DrawString(TR(L"BILAN DE NETTOYAGE SYSTÈME", L"SYSTEM CLEANUP SUMMARY"), -1, &fontHeader, Gdiplus::PointF(x + SF(14.0f), y + SF(8.0f)), &mutedBr);
+    float px = x + SF(18.0f);
+    float pw = w - SF(36.0f);
+    g.DrawString(TR(L"Bilan du nettoyage", L"Cleanup Summary"), -1, &fontHeader, Gdiplus::PointF(px, y + SF(16.0f)), &textBr);
+    float curY = y + SF(52.0f);
 
-    float curY = y + hdrH + SF(14.0f);
-
-    // 1. System Disk Space Card (C:\)
-    std::wstring diskTitle = TRS(L"Disque Système (", L"System Drive (") + m_diskSpace.driveRoot + L")";
-    g.DrawString(diskTitle.c_str(), -1, &fontLabel, Gdiplus::PointF(x + SF(14.0f), curY), &mutedBr);
-    curY += SF(18.0f);
-
-    Gdiplus::RectF rcBarBg(x + SF(14.0f), curY, w - SF(28.0f), SF(12.0f));
-    Gdiplus::SolidBrush barBgBr(ToGdip(m_theme.panelAlt));
-    FillRoundedRect(g, rcBarBg, SF(4.0f), barBgBr);
-    DrawRoundedRect(g, rcBarBg, SF(4.0f), borderPen);
-
-    float fillW = (float)((w - SF(28.0f)) * std::min(100.0, m_diskSpace.usedPercent) / 100.0);
-    if (fillW > SF(6.0f)) {
-        Gdiplus::RectF rcBarFill(x + SF(14.0f), curY, fillW, SF(12.0f));
-        Gdiplus::SolidBrush barFillBr(ToGdip(m_diskSpace.usedPercent > 88.0 ? m_theme.danger : m_theme.accent));
-        FillRoundedRect(g, rcBarFill, SF(4.0f), barFillBr);
+    // Block 1: system drive usage
+    {
+        Gdiplus::RectF blk(px, curY, pw, SF(86.0f));
+        FillRoundedRect(g, blk, SF(10.0f), blockBr);
+        float bx = blk.X + SF(14.0f), bw = blk.Width - SF(28.0f);
+        std::wstring diskTitle = TRS(L"Disque système (", L"System drive (") + m_diskSpace.driveRoot + L")";
+        g.DrawString(diskTitle.c_str(), -1, &fontLabel, Gdiplus::PointF(bx, blk.Y + SF(12.0f)), &mutedBr);
+        Gdiplus::RectF bar(bx, blk.Y + SF(36.0f), bw, SF(6.0f));
+        Gdiplus::SolidBrush trackBr(ToGdip(m_theme.pillHover));
+        FillRoundedRect(g, bar, SF(3.0f), trackBr);
+        float fillW = (float)(bw * std::min(100.0, m_diskSpace.usedPercent) / 100.0);
+        if (fillW > SF(6.0f)) {
+            Gdiplus::SolidBrush fillBr(ToGdip(m_diskSpace.usedPercent > 88.0 ? m_theme.danger : m_theme.accent));
+            FillRoundedRect(g, Gdiplus::RectF(bx, bar.Y, fillW, bar.Height), SF(3.0f), fillBr);
+        }
+        std::wstring stats = FormatBytes(m_diskSpace.freeBytes) + TRS(L" libres sur ", L" free of ") + FormatBytes(m_diskSpace.totalBytes);
+        g.DrawString(stats.c_str(), -1, &fontValue, Gdiplus::PointF(bx, blk.Y + SF(52.0f)), &textBr);
+        curY += blk.Height + SF(12.0f);
     }
-    curY += SF(18.0f);
 
-    std::wstring diskStats = TRS(L"Libre : ", L"Free: ") + FormatBytes(m_diskSpace.freeBytes) + TRS(L"  /  Total : ", L"  /  Total: ") + FormatBytes(m_diskSpace.totalBytes);
-    g.DrawString(diskStats.c_str(), -1, &fontValue, Gdiplus::PointF(x + SF(14.0f), curY), &textBr);
-    curY += SF(28.0f);
-
-    g.DrawLine(&borderPen, x + SF(14.0f), curY, x + w - SF(14.0f), curY);
-    curY += SF(12.0f);
-
-    // 2. Recoverable Space Summary
+    // Block 2: recoverable space + target folder
     uint64_t checkedBytes = 0;
     size_t   checkedCount = 0;
     {
         std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
         for (const auto& it : m_cleanerItems) {
-            if (it.checked) {
-                checkedBytes += it.sizeBytes;
-                ++checkedCount;
-            }
+            if (it.checked) { checkedBytes += it.sizeBytes; ++checkedCount; }
+        }
+    }
+    {
+        Gdiplus::RectF blk(px, curY, pw, SF(130.0f));
+        FillRoundedRect(g, blk, SF(10.0f), blockBr);
+        float bx = blk.X + SF(14.0f), bw = blk.Width - SF(28.0f);
+        g.DrawString(TR(L"Espace récupérable sélectionné", L"Selected recoverable space"), -1, &fontLabel, Gdiplus::PointF(bx, blk.Y + SF(12.0f)), &mutedBr);
+        g.DrawString(FormatBytes(checkedBytes).c_str(), -1, &fontBig, Gdiplus::PointF(bx, blk.Y + SF(30.0f)), &successBr);
+        std::wstring cnt = std::to_wstring(checkedCount) + TRS(L" élément(s) coché(s)", L" item(s) checked");
+        g.DrawString(cnt.c_str(), -1, &fontLabel, Gdiplus::PointF(bx, blk.Y + SF(56.0f)), &mutedBr);
+        g.DrawString(TR(L"Dossier cible", L"Target folder"), -1, &fontLabel, Gdiplus::PointF(bx, blk.Y + SF(80.0f)), &mutedBr);
+        std::wstring targetDesc = m_customCleanerDir.empty()
+            ? TRS(L"Dossiers utilisateur et système par défaut", L"Default user and system folders")
+            : m_customCleanerDir;
+        g.DrawString(targetDesc.c_str(), -1, &fontValue, Gdiplus::RectF(bx, blk.Y + SF(98.0f), bw, SF(22.0f)), &sfWrap, &textBr);
+        curY += blk.Height + SF(12.0f);
+    }
+
+    // Block 3: selected item
+    {
+        std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
+        const CleanerItem* pSel = GetSelectedCleanerItem();
+        if (pSel) {
+            Gdiplus::RectF blk(px, curY, pw, SF(110.0f));
+            FillRoundedRect(g, blk, SF(10.0f), blockBr);
+            float bx = blk.X + SF(14.0f), bw = blk.Width - SF(28.0f);
+            g.DrawString(TR(L"Élément sélectionné", L"Selected item"), -1, &fontLabel, Gdiplus::PointF(bx, blk.Y + SF(12.0f)), &mutedBr);
+            g.DrawString(pSel->title.c_str(), -1, &fontValueSemi, Gdiplus::RectF(bx, blk.Y + SF(30.0f), bw, SF(20.0f)), &sfWrap, &textBr);
+            g.DrawString(pSel->fullPath.c_str(), -1, &fontLabel, Gdiplus::RectF(bx, blk.Y + SF(52.0f), bw, SF(32.0f)), &sfWrap, &mutedBr);
+            g.DrawString(pSel->detail.c_str(), -1, &fontLabel, Gdiplus::RectF(bx, blk.Y + SF(86.0f), bw, SF(18.0f)), &sfWrap, &accentBr);
         }
     }
 
-    g.DrawString(TR(L"ESPACE RÉCUPÉRABLE SÉLECTIONNÉ", L"SELECTED RECOVERABLE SPACE"), -1, &fontLabel, Gdiplus::PointF(x + SF(14.0f), curY), &mutedBr);
-    curY += SF(18.0f);
-    std::wstring recStr = FormatBytes(checkedBytes) + L" (" + std::to_wstring(checkedCount) + TRS(L" élément(s) coché(s))", L" selected item(s))");
-    g.DrawString(recStr.c_str(), -1, &fontTitle, Gdiplus::PointF(x + SF(14.0f), curY), &successBr);
-    curY += SF(30.0f);
+    // Pill action buttons at the bottom
+    int btnH  = S(36);
+    int btnY  = rcDock.bottom - S(18) - btnH * 2 - S(8);
+    int halfW = (int)(pw - SF(8.0f)) / 2;
+    int l     = (int)px;
+    m_rcDockBtn1 = { l, btnY, l + halfW, btnY + btnH };
+    m_rcDockBtn2 = { l + halfW + S(8), btnY, (int)(px + pw), btnY + btnH };
+    m_rcDockBtn3 = { l, btnY + btnH + S(8), l + halfW, btnY + btnH * 2 + S(8) };
+    m_rcDockBtn4 = { l + halfW + S(8), btnY + btnH + S(8), (int)(px + pw), btnY + btnH * 2 + S(8) };
 
-    g.DrawString(TR(L"DOSSIER CIBLE D'ANALYSE", L"SCAN TARGET FOLDER"), -1, &fontLabel, Gdiplus::PointF(x + SF(14.0f), curY), &mutedBr);
-    curY += SF(17.0f);
-    std::wstring targetDesc = m_customCleanerDir.empty()
-        ? TRS(L"Dossiers Utilisateur & Système par défaut", L"Default User & System Folders")
-        : m_customCleanerDir;
-    Gdiplus::RectF rcTarget(x + SF(14.0f), curY, w - SF(28.0f), SF(36.0f));
-    Gdiplus::StringFormat sfWrap;
-    sfWrap.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
-    g.DrawString(targetDesc.c_str(), -1, &fontValue, rcTarget, &sfWrap, &textBr);
-    curY += SF(36.0f);
-
-    g.DrawLine(&borderPen, x + SF(14.0f), curY, x + w - SF(14.0f), curY);
-    curY += SF(12.0f);
-
-    // 3. Selected Item Details
-    std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
-    const CleanerItem* pSel = GetSelectedCleanerItem();
-    if (pSel) {
-        g.DrawString(TR(L"ÉLÉMENT SÉLECTIONNÉ", L"SELECTED ITEM"), -1, &fontLabel, Gdiplus::PointF(x + SF(14.0f), curY), &mutedBr);
-        curY += SF(17.0f);
-        Gdiplus::RectF rcTitle(x + SF(14.0f), curY, w - SF(28.0f), SF(24.0f));
-        g.DrawString(pSel->title.c_str(), -1, &fontHeader, rcTitle, &sfWrap, &textBr);
-        curY += SF(24.0f);
-
-        Gdiplus::RectF rcPath(x + SF(14.0f), curY, w - SF(28.0f), SF(44.0f));
-        g.DrawString(pSel->fullPath.c_str(), -1, &fontValue, rcPath, &sfWrap, &mutedBr);
-        curY += SF(46.0f);
-
-        g.DrawString(pSel->detail.c_str(), -1, &fontValue, Gdiplus::PointF(x + SF(14.0f), curY), &accentBr);
-    }
-
-    // 4. Action Buttons at bottom of Right Dock
-    int btnAreaH = S(96);
-    int btnY     = rcDock.bottom - btnAreaH;
-    int halfW    = (int)(w - SF(36.0f)) / 2;
-    int btnH     = S(36);
-
-    m_rcDockBtn1 = { (int)x + S(14), btnY, (int)x + S(14) + halfW, btnY + btnH };
-    m_rcDockBtn2 = { (int)x + S(22) + halfW, btnY, (int)rcDock.right - S(14), btnY + btnH };
-    m_rcDockBtn3 = { (int)x + S(14), btnY + btnH + S(8), (int)x + S(14) + halfW, btnY + btnH * 2 + S(8) };
-    m_rcDockBtn4 = { (int)x + S(22) + halfW, btnY + btnH + S(8), (int)rcDock.right - S(14), btnY + btnH * 2 + S(8) };
-
-    auto drawDockBtn = [&](const RECT& rBtn, const wchar_t* text, COLORREF bgCol, COLORREF fgCol, COLORREF borderCol) {
-        Gdiplus::RectF rf((float)rBtn.left, (float)rBtn.top, (float)(rBtn.right - rBtn.left), (float)(rBtn.bottom - rBtn.top));
-        Gdiplus::SolidBrush bBg(ToGdip(bgCol));
-        Gdiplus::Pen pBd(ToGdip(borderCol), 1.0f);
-        FillRoundedRect(g, rf, SF(5.0f), bBg);
-        DrawRoundedRect(g, rf, SF(5.0f), pBd);
-
-        Gdiplus::StringFormat sf;
-        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        Gdiplus::SolidBrush bFg(ToGdip(fgCol));
-        g.DrawString(text, -1, &fontHeader, rf, &sf, &bFg);
+    Gdiplus::StringFormat sfC;
+    sfC.SetAlignment(Gdiplus::StringAlignmentCenter);
+    sfC.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfC.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    auto drawPillBtn = [&](const RECT& rb, const wchar_t* text, COLORREF fg) {
+        Gdiplus::RectF rf((float)rb.left, (float)rb.top, (float)(rb.right - rb.left), (float)(rb.bottom - rb.top));
+        Gdiplus::SolidBrush b(ToGdip(m_theme.pill));
+        FillRoundedRect(g, rf, SF(10.0f), b);
+        Gdiplus::SolidBrush tb(ToGdip(fg));
+        g.DrawString(text, -1, &fontValue, rf, &sfC, &tb);
     };
-
-    drawDockBtn(m_rcDockBtn1, TR(L"Nettoyer sélection", L"Clean Selected"), m_theme.danger,   RGB(255, 255, 255), m_theme.danger);
-    drawDockBtn(m_rcDockBtn2, TR(L"Relancer l'analyse", L"Rescan Now"),     m_theme.accent,   RGB(255, 255, 255), m_theme.accent);
-    drawDockBtn(m_rcDockBtn3, TR(L"Ouvrir Dossier",     L"Open Folder"),    m_theme.panelAlt, m_theme.text,       m_theme.borderStrong);
-    drawDockBtn(m_rcDockBtn4, TR(L"Choisir Dossier...", L"Select Folder..."),m_theme.panelAlt,m_theme.text,       m_theme.borderStrong);
+    drawPillBtn(m_rcDockBtn1, TR(L"Nettoyer la sélection", L"Clean Selected"), m_theme.danger);
+    drawPillBtn(m_rcDockBtn2, TR(L"Relancer l'analyse", L"Rescan"), m_theme.text);
+    drawPillBtn(m_rcDockBtn3, TR(L"Ouvrir le dossier", L"Open Folder"), m_theme.text);
+    drawPillBtn(m_rcDockBtn4, TR(L"Choisir un dossier…", L"Pick a Folder…"), m_theme.text);
 }
 
 void MainWindow::DrawRightDock(Gdiplus::Graphics& g, const RECT& rcDock) {
@@ -1364,117 +1601,121 @@ void MainWindow::DrawRightDock(Gdiplus::Graphics& g, const RECT& rcDock) {
 
     Gdiplus::SolidBrush panelBr(ToGdip(m_theme.panel));
     g.FillRectangle(&panelBr, x, y, w, h);
+    Gdiplus::Pen cardPen(ToGdip(m_theme.cardBorder), 1.0f);
+    g.DrawLine(&cardPen, x, y, x, y + h);
 
-    Gdiplus::Pen borderPen(ToGdip(m_theme.border), 1.0f);
-    g.DrawLine(&borderPen, x, y, x, y + h);
-
-    Gdiplus::FontFamily ff(L"Segoe UI");
-    Gdiplus::Font fontHeader(&ff, SF(11.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontTitle(&ff, SF(13.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontLabel(&ff, SF(10.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font fontValue(&ff, SF(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::FontFamily ffR(UiFontFamily());
+    Gdiplus::FontFamily ffS(UiFontFamily(true));
+    Gdiplus::Font fontHeader(&ffS, SF(15.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontName(&ffS, SF(14.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontLabel(&ffR, SF(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font fontValue(&ffR, SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
     Gdiplus::SolidBrush textBr(ToGdip(m_theme.text));
     Gdiplus::SolidBrush mutedBr(ToGdip(m_theme.muted));
+    Gdiplus::SolidBrush blockBr(ToGdip(m_theme.panelAlt));
 
-    float hdrH = SF(34.0f);
-    Gdiplus::SolidBrush headerBg(ToGdip(m_theme.panelAlt));
-    g.FillRectangle(&headerBg, x + 1.0f, y, w - 1.0f, hdrH);
-    g.DrawLine(&borderPen, x, y + hdrH, x + w, y + hdrH);
-    g.DrawString(TR(L"DÉTAILS DU PROGRAMME", L"PROGRAM DETAILS"), -1, &fontHeader, Gdiplus::PointF(x + SF(14.0f), y + SF(8.0f)), &mutedBr);
+    float px = x + SF(18.0f);
+    float pw = w - SF(36.0f);
+    g.DrawString(TR(L"Détails du programme", L"Program Details"), -1, &fontHeader, Gdiplus::PointF(px, y + SF(16.0f)), &textBr);
 
     std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
     const UninstallItem* pItem = GetSelectedItem();
     if (!pItem) {
-        g.DrawString(TR(L"Sélectionnez un programme dans la liste.", L"Select a program from the list."), -1, &fontValue, Gdiplus::PointF(x + SF(16.0f), y + SF(54.0f)), &mutedBr);
+        g.DrawString(TR(L"Sélectionnez un programme dans la liste.", L"Select a program from the list."), -1, &fontValue,
+                     Gdiplus::PointF(px, y + SF(54.0f)), &mutedBr);
+        m_rcDockBtn1 = m_rcDockBtn2 = m_rcDockBtn3 = m_rcDockBtn4 = {0, 0, 0, 0};
         return;
     }
 
-    float curY = y + hdrH + SF(14.0f);
-    int lgIconPx = std::max(32, S(38));
-
-    if (pItem->hLargeIcon) {
-        HDC hdc = g.GetHDC();
-        ::DrawIconEx(hdc, (int)x + S(16), (int)curY + S(2), pItem->hLargeIcon, lgIconPx, lgIconPx, 0, nullptr, DI_NORMAL);
-        g.ReleaseHDC(hdc);
-    } else {
-        DrawTechNapaLogo(g, x + SF(34.0f), curY + SF(20.0f), SF(14.0f), m_theme);
+    // Identity block: icon + name + publisher/version
+    float curY = y + SF(52.0f);
+    {
+        Gdiplus::RectF blk(px, curY, pw, SF(66.0f));
+        FillRoundedRect(g, blk, SF(10.0f), blockBr);
+        int lgIconPx = std::max(32, S(38));
+        if (pItem->hLargeIcon) {
+            HDC hdc = g.GetHDC();
+            ::DrawIconEx(hdc, (int)blk.X + S(14), (int)(blk.Y + (blk.Height - lgIconPx) * 0.5f), pItem->hLargeIcon, lgIconPx, lgIconPx, 0, nullptr, DI_NORMAL);
+            g.ReleaseHDC(hdc);
+        } else {
+            DrawTechNapaLogo(g, blk.X + SF(32.0f), blk.Y + blk.Height * 0.5f, SF(14.0f), m_theme);
+        }
+        Gdiplus::StringFormat sfEllipsis;
+        sfEllipsis.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+        sfEllipsis.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        float tx = blk.X + SF(64.0f), tw = blk.Width - SF(76.0f);
+        g.DrawString(pItem->displayName.c_str(), -1, &fontName, Gdiplus::RectF(tx, blk.Y + SF(12.0f), tw, SF(22.0f)), &sfEllipsis, &textBr);
+        std::wstring pubVer = (pItem->publisher.empty() ? TRS(L"Éditeur inconnu", L"Unknown publisher") : pItem->publisher);
+        if (!pItem->displayVersion.empty()) pubVer += L" · v" + pItem->displayVersion;
+        g.DrawString(pubVer.c_str(), -1, &fontLabel, Gdiplus::RectF(tx, blk.Y + SF(36.0f), tw, SF(20.0f)), &sfEllipsis, &mutedBr);
+        curY += blk.Height + SF(12.0f);
     }
 
-    Gdiplus::RectF rcName(x + SF(64.0f), curY - SF(2.0f), w - SF(76.0f), SF(24.0f));
-    Gdiplus::StringFormat sfEllipsis;
-    sfEllipsis.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-    sfEllipsis.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-
-    g.DrawString(pItem->displayName.c_str(), -1, &fontTitle, rcName, &sfEllipsis, &textBr);
-
-    std::wstring pubVer = (pItem->publisher.empty() ? TRS(L"Éditeur inconnu", L"Unknown Publisher") : pItem->publisher);
-    if (!pItem->displayVersion.empty()) pubVer += L" \u2022 v" + pItem->displayVersion;
-    Gdiplus::RectF rcPub(x + SF(64.0f), curY + SF(21.0f), w - SF(76.0f), SF(20.0f));
-    g.DrawString(pubVer.c_str(), -1, &fontValue, rcPub, &sfEllipsis, &mutedBr);
-
-    curY += SF(52.0f);
-    g.DrawLine(&borderPen, x + SF(14.0f), curY, x + w - SF(14.0f), curY);
-    curY += SF(12.0f);
-
-    auto drawField = [&](const wchar_t* label, const std::wstring& val, bool highlightAccent = false, bool highlightDanger = false) {
-        g.DrawString(label, -1, &fontLabel, Gdiplus::PointF(x + SF(14.0f), curY), &mutedBr);
-        curY += SF(16.0f);
-        Gdiplus::RectF rcVal(x + SF(14.0f), curY, w - SF(28.0f), SF(36.0f));
-        Gdiplus::SolidBrush valBr(ToGdip(highlightDanger ? m_theme.danger : (highlightAccent ? m_theme.accent : m_theme.text)));
-        Gdiplus::StringFormat sfWrap;
-        sfWrap.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
-        g.DrawString(val.empty() ? L"\u2014" : val.c_str(), -1, &fontValue, rcVal, &sfWrap, &valBr);
-        curY += (val.size() > 40) ? SF(35.0f) : SF(23.0f);
-    };
-
+    // Detail fields block
     std::wstring typeDesc;
     if (pItem->category == AppCategory::StoreApp) {
-        typeDesc = TRS(L"Application Windows Store (", L"Windows Store App (") + std::wstring(pItem->is64Bit ? L"64-bit" : L"32-bit") + L")";
+        typeDesc = TRS(L"Application Windows Store (", L"Windows Store app (") + std::wstring(pItem->is64Bit ? L"64-bit" : L"32-bit") + L")";
     } else {
-        typeDesc = std::wstring(pItem->is64Bit ? TR(L"Application 64-bit", L"64-bit Application") : TR(L"Application 32-bit", L"32-bit Application"));
-        if (pItem->isMsi) typeDesc += L" \u2022 Windows Installer";
+        typeDesc = std::wstring(pItem->is64Bit ? TR(L"Application 64-bit", L"64-bit application") : TR(L"Application 32-bit", L"32-bit application"));
+        if (pItem->isMsi) typeDesc += L" · Windows Installer";
     }
-    if (pItem->isTracedOnly) {
-        typeDesc += TR(L" [TRACE ORPHELINE]", L" [ORPHANED TRACE]");
-    }
+    if (pItem->isTracedOnly) typeDesc += TR(L" · trace orpheline", L" · orphaned trace");
 
-    drawField(TR(L"ARCHITECTURE & FORMAT", L"ARCHITECTURE & FORMAT"), typeDesc, false, pItem->isTracedOnly);
-    drawField(TR(L"TAILLE SUR DISQUE & DATE", L"DISK SIZE & INSTALL DATE"),
-              FormatBytes(pItem->sizeBytes) + TRS(L"   |   Installé le : ", L"   |   Installed: ") + (pItem->installDateIso.empty() ? TRS(L"Inconnu", L"Unknown") : pItem->installDateIso),
-              true, false);
-    drawField(TR(L"DOSSIER D'INSTALLATION", L"INSTALLATION FOLDER"), pItem->installLocation.empty() ? TRS(L"Non spécifié", L"Not specified") : pItem->installLocation);
-    drawField(TR(L"CLÉ DE REGISTRE", L"REGISTRY KEY"), GetRootKeyShortName(pItem->regRoot) + L"\\" + pItem->regSubKey);
-    drawField(TR(L"COMMANDE DE DÉSINSTALLATION", L"UNINSTALL COMMAND"), pItem->uninstallString);
-
-    int btnAreaH = S(96);
-    int btnY     = rcDock.bottom - btnAreaH;
-    int halfW    = (int)(w - SF(36.0f)) / 2;
-    int btnH     = S(36);
-
-    m_rcDockBtn1 = { (int)x + S(14), btnY, (int)x + S(14) + halfW, btnY + btnH };
-    m_rcDockBtn2 = { (int)x + S(22) + halfW, btnY, (int)rcDock.right - S(14), btnY + btnH };
-    m_rcDockBtn3 = { (int)x + S(14), btnY + btnH + S(8), (int)x + S(14) + halfW, btnY + btnH * 2 + S(8) };
-    m_rcDockBtn4 = { (int)x + S(22) + halfW, btnY + btnH + S(8), (int)rcDock.right - S(14), btnY + btnH * 2 + S(8) };
-
-    auto drawDockBtn = [&](const RECT& rBtn, const wchar_t* text, COLORREF bgCol, COLORREF fgCol, COLORREF borderCol) {
-        Gdiplus::RectF rf((float)rBtn.left, (float)rBtn.top, (float)(rBtn.right - rBtn.left), (float)(rBtn.bottom - rBtn.top));
-        Gdiplus::SolidBrush bBg(ToGdip(bgCol));
-        Gdiplus::Pen pBd(ToGdip(borderCol), 1.0f);
-        FillRoundedRect(g, rf, SF(5.0f), bBg);
-        DrawRoundedRect(g, rf, SF(5.0f), pBd);
-
-        Gdiplus::StringFormat sf;
-        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        Gdiplus::SolidBrush bFg(ToGdip(fgCol));
-        g.DrawString(text, -1, &fontHeader, rf, &sf, &bFg);
+    struct Field { const wchar_t* label; std::wstring value; COLORREF color; };
+    std::vector<Field> fields = {
+        { TR(L"Architecture et format", L"Architecture & format"), typeDesc, pItem->isTracedOnly ? m_theme.danger : m_theme.text },
+        { TR(L"Taille et date d'installation", L"Size & install date"),
+          FormatBytes(pItem->sizeBytes) + L"  ·  " + (pItem->installDateIso.empty() ? TRS(L"date inconnue", L"unknown date") : pItem->installDateIso), m_theme.text },
+        { TR(L"Dossier d'installation", L"Installation folder"),
+          pItem->installLocation.empty() ? TRS(L"Non spécifié", L"Not specified") : pItem->installLocation, m_theme.text },
+        { TR(L"Clé de registre", L"Registry key"), GetRootKeyShortName(pItem->regRoot) + L"\\" + pItem->regSubKey, m_theme.text },
+        { TR(L"Commande de désinstallation", L"Uninstall command"), pItem->uninstallString, m_theme.text }
     };
 
-    drawDockBtn(m_rcDockBtn1, TR(L"Désinstaller",   L"Uninstall"),    m_theme.accent,     RGB(255, 255, 255), m_theme.accent);
-    drawDockBtn(m_rcDockBtn2, TR(L"Suppr. forcée",  L"Force Remove"), m_theme.dangerSoft, m_theme.danger,     m_theme.danger);
-    drawDockBtn(m_rcDockBtn3, TR(L"Ouvrir Dossier", L"Open Folder"),  m_theme.panelAlt,   m_theme.text,       m_theme.borderStrong);
-    drawDockBtn(m_rcDockBtn4, TR(L"Ouvrir RegEdit", L"Open RegEdit"), m_theme.panelAlt,   m_theme.text,       m_theme.borderStrong);
+    int btnH = S(36);
+    int btnY = rcDock.bottom - S(18) - btnH * 2 - S(8);
+    float blkH = std::max(SF(60.0f), (float)btnY - SF(12.0f) - curY);
+    Gdiplus::RectF blk(px, curY, pw, blkH);
+    FillRoundedRect(g, blk, SF(10.0f), blockBr);
+    g.SetClip(blk);
+    float fy = blk.Y + SF(12.0f);
+    Gdiplus::StringFormat sfWrap;
+    sfWrap.SetTrimming(Gdiplus::StringTrimmingEllipsisPath);
+    for (const auto& f : fields) {
+        g.DrawString(f.label, -1, &fontLabel, Gdiplus::PointF(blk.X + SF(14.0f), fy), &mutedBr);
+        fy += SF(17.0f);
+        float valH = (f.value.size() > 40) ? SF(34.0f) : SF(18.0f);
+        Gdiplus::SolidBrush valBr(ToGdip(f.color));
+        g.DrawString(f.value.empty() ? L"—" : f.value.c_str(), -1, &fontValue,
+                     Gdiplus::RectF(blk.X + SF(14.0f), fy, blk.Width - SF(28.0f), valH), &sfWrap, &valBr);
+        fy += valH + SF(10.0f);
+    }
+    g.ResetClip();
+
+    // Pill action buttons
+    int halfW = (int)(pw - SF(8.0f)) / 2;
+    int l     = (int)px;
+    m_rcDockBtn1 = { l, btnY, l + halfW, btnY + btnH };
+    m_rcDockBtn2 = { l + halfW + S(8), btnY, (int)(px + pw), btnY + btnH };
+    m_rcDockBtn3 = { l, btnY + btnH + S(8), l + halfW, btnY + btnH * 2 + S(8) };
+    m_rcDockBtn4 = { l + halfW + S(8), btnY + btnH + S(8), (int)(px + pw), btnY + btnH * 2 + S(8) };
+
+    Gdiplus::StringFormat sfC;
+    sfC.SetAlignment(Gdiplus::StringAlignmentCenter);
+    sfC.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfC.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    auto drawPillBtn = [&](const RECT& rb, const wchar_t* text, COLORREF fg) {
+        Gdiplus::RectF rf((float)rb.left, (float)rb.top, (float)(rb.right - rb.left), (float)(rb.bottom - rb.top));
+        Gdiplus::SolidBrush b(ToGdip(m_theme.pill));
+        FillRoundedRect(g, rf, SF(10.0f), b);
+        Gdiplus::SolidBrush tb(ToGdip(fg));
+        g.DrawString(text, -1, &fontValue, rf, &sfC, &tb);
+    };
+    drawPillBtn(m_rcDockBtn1, TR(L"Désinstaller", L"Uninstall"), m_theme.accent);
+    drawPillBtn(m_rcDockBtn2, TR(L"Suppression forcée", L"Force Remove"), m_theme.danger);
+    drawPillBtn(m_rcDockBtn3, TR(L"Ouvrir le dossier", L"Open Folder"), m_theme.text);
+    drawPillBtn(m_rcDockBtn4, TR(L"Ouvrir RegEdit", L"Open RegEdit"), m_theme.text);
 }
 
 void MainWindow::DrawStatusBar(Gdiplus::Graphics& g, const RECT& rcStatus) {
@@ -1483,65 +1724,53 @@ void MainWindow::DrawStatusBar(Gdiplus::Graphics& g, const RECT& rcStatus) {
     float w = (float)(rcStatus.right - rcStatus.left);
     float h = (float)(rcStatus.bottom - rcStatus.top);
 
-    Gdiplus::SolidBrush bgBr(ToGdip(m_theme.panelAlt));
+    Gdiplus::SolidBrush bgBr(ToGdip(m_theme.panel));
     g.FillRectangle(&bgBr, x, y, w, h);
-
-    Gdiplus::Pen borderPen(ToGdip(m_theme.border), 1.0f);
-    g.DrawLine(&borderPen, x, y, x + w, y);
+    Gdiplus::Pen cardPen(ToGdip(m_theme.cardBorder), 1.0f);
+    g.DrawLine(&cardPen, x, y, x + w, y);
 
     std::wstringstream leftSs;
     if (m_appMode == AppMode::Uninstaller) {
         uint64_t totalSize = 0;
-        size_t desktopCount = 0;
-        size_t storeCount = 0;
         {
             std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
             for (size_t idx : m_filteredIndices) {
                 if (idx < m_allItems.size()) totalSize += m_allItems[idx].sizeBytes;
             }
-            for (const auto& it : m_allItems) {
-                if (it.category == AppCategory::DesktopApp) ++desktopCount;
-                else ++storeCount;
-            }
         }
-        leftSs << m_filteredIndices.size() << TR(L" programme(s) affiché(s)  \u2022  Espace occupé : ", L" program(s) shown  \u2022  Total size: ") << FormatBytes(totalSize)
-               << TR(L"  |  Bureau : ", L"  |  Desktop: ") << desktopCount << TR(L"  \u2022  Windows Store : ", L"  \u2022  Windows Store: ") << storeCount;
+        leftSs << m_filteredIndices.size() << TR(L" programme(s) affiché(s) · espace occupé : ", L" program(s) shown · total size: ")
+               << FormatBytes(totalSize);
     } else {
         uint64_t checkedSize = 0;
         size_t checkedCnt = 0;
         {
             std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
             for (const auto& it : m_cleanerItems) {
-                if (it.checked) {
-                    checkedSize += it.sizeBytes;
-                    ++checkedCnt;
-                }
+                if (it.checked) { checkedSize += it.sizeBytes; ++checkedCnt; }
             }
         }
-        leftSs << m_filteredCleanerIndices.size() << TR(L" élément(s) détecté(s)  \u2022  Sélection à nettoyer : ", L" item(s) found  \u2022  Selected to clean: ")
-               << checkedCnt << L" (" << FormatBytes(checkedSize) << TR(L")  |  Disque ", L")  |  Drive ") << m_diskSpace.driveRoot
-               << TR(L" libre : ", L" free: ") << FormatBytes(m_diskSpace.freeBytes);
+        leftSs << m_filteredCleanerIndices.size() << TR(L" élément(s) détecté(s) · sélection : ", L" item(s) found · selected: ")
+               << checkedCnt << L" (" << FormatBytes(checkedSize) << L")";
     }
 
-    Gdiplus::FontFamily ff(L"Segoe UI");
-    Gdiplus::Font fontStatus(&ff, SF(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-    Gdiplus::SolidBrush textBr(ToGdip(m_theme.text));
-    bool busy = m_sizeJobRunning || m_cleanerScanning.load();
-    Gdiplus::SolidBrush statusBr(ToGdip(busy ? m_theme.accent : m_theme.success));
+    Gdiplus::FontFamily ffR(UiFontFamily());
+    Gdiplus::Font fontStatus(&ffR, SF(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush mutedBr(ToGdip(m_theme.muted));
 
-    Gdiplus::StringFormat sfLeftVCenter;
-    sfLeftVCenter.SetAlignment(Gdiplus::StringAlignmentNear);
-    sfLeftVCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    Gdiplus::StringFormat sfLeft;
+    sfLeft.SetAlignment(Gdiplus::StringAlignmentNear);
+    sfLeft.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfLeft.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    Gdiplus::StringFormat sfRight;
+    sfRight.SetAlignment(Gdiplus::StringAlignmentFar);
+    sfRight.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sfRight.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
 
-    Gdiplus::StringFormat sfRightVCenter;
-    sfRightVCenter.SetAlignment(Gdiplus::StringAlignmentFar);
-    sfRightVCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-
-    Gdiplus::RectF rcLeft(x + SF(12.0f), y, w * 0.68f, h);
-    g.DrawString(leftSs.str().c_str(), -1, &fontStatus, rcLeft, &sfLeftVCenter, &textBr);
-
-    Gdiplus::RectF rcRight(x + w * 0.65f, y, w * 0.35f - SF(12.0f), h);
-    g.DrawString(m_statusEngineText.c_str(), -1, &fontStatus, rcRight, &sfRightVCenter, &statusBr);
+    g.DrawString(leftSs.str().c_str(), -1, &fontStatus, Gdiplus::RectF(x + SF(18.0f), y, w * 0.65f, h), &sfLeft, &mutedBr);
+    const wchar_t* right = m_isAdmin
+        ? TR(L"TNUninstaller · Administrateur", L"TNUninstaller · Administrator")
+        : TR(L"TNUninstaller · Mode standard", L"TNUninstaller · Standard mode");
+    g.DrawString(right, -1, &fontStatus, Gdiplus::RectF(x + w * 0.6f, y, w * 0.4f - SF(18.0f), h), &sfRight, &mutedBr);
 }
 
 void MainWindow::OnPaint(HDC hdcWindow) {
@@ -1564,7 +1793,11 @@ void MainWindow::OnPaint(HDC hdcWindow) {
         g.FillRectangle(&bgBr, 0, 0, w, h);
 
         DrawTopbar(g, w);
-        DrawRibbon(g, w);
+        DrawBanner(g, w);
+
+        RECT rcSide = { 0, HeaderH(), SidebarW(), h - StatusBarH() };
+        DrawSidebar(g, rcSide);
+        DrawCanvas(g);
 
         int dockW = RightDockW();
         if (dockW > 0) {
@@ -1752,12 +1985,12 @@ void MainWindow::ActionOpenCleanerItemFolder() {
 
 void MainWindow::ApplySettingsAndRefresh(bool reloadApps, bool zoomChanged) {
     const auto& cfg = AppSettings::Instance();
-    m_theme      = cfg.darkTheme ? ThemePalette::Dark() : ThemePalette::Light();
+    m_theme      = ThemePalette::FromSettings(cfg);
     m_zoomFactor = std::clamp(cfg.zoomPercent / 100.0f, 0.80f, 2.00f);
 
     if (m_hSearchEdit) {
         ::SendMessageW(m_hSearchEdit, EM_SETCUEBANNER, TRUE,
-                       reinterpret_cast<LPARAM>(TR(L"Rechercher (Ctrl+F)...", L"Search (Ctrl+F)...")));
+                       reinterpret_cast<LPARAM>(TR(L"Rechercher", L"Search")));
     }
 
     if (m_hListView) {
@@ -2186,9 +2419,9 @@ void MainWindow::OnCommand(int cmdId) {
         ReloadApplications();
         break;
     case IDM_VIEW_THEME:
-        m_theme = m_theme.isDark ? ThemePalette::Light() : ThemePalette::Dark();
-        AppSettings::Instance().darkTheme = m_theme.isDark;
+        AppSettings::Instance().darkTheme = !m_theme.isDark;
         AppSettings::Instance().Save();
+        m_theme = ThemePalette::FromSettings(AppSettings::Instance());
         ApplyTheme();
         break;
     case IDM_ACT_UNINSTALL:
@@ -2256,6 +2489,9 @@ void MainWindow::OnCommand(int cmdId) {
     case IDM_CLEAN_EXECUTE:
         ActionExecuteCleaner();
         break;
+    case IDM_CLEAN_OPEN_DIR:
+        ActionOpenCleanerItemFolder();
+        break;
     }
 }
 
@@ -2263,6 +2499,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
         CreateChildControls();
+        ::SetTimer(m_hWnd, kBannerTimerId, 50, nullptr);
         return 0;
 
     case WM_DPICHANGED: {
@@ -2301,41 +2538,86 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CTLCOLOREDIT: {
         HDC hdcEdit = reinterpret_cast<HDC>(wParam);
         ::SetTextColor(hdcEdit, m_theme.text);
-        ::SetBkColor(hdcEdit, m_theme.panelAlt);
+        ::SetBkColor(hdcEdit, m_theme.panel);
         return reinterpret_cast<LRESULT>(m_hSearchBrush);
     }
 
     case WM_MOUSEMOVE: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-        int newHover = -1;
+        int newSide = -1;
         for (size_t i = 0; i < m_ribbonButtons.size(); ++i) {
-            if (::PtInRect(&m_ribbonButtons[i].bounds, pt)) {
-                newHover = (int)i;
-                break;
-            }
+            if (::PtInRect(&m_ribbonButtons[i].bounds, pt)) { newSide = (int)i; break; }
         }
-        bool newHoverTheme   = (::PtInRect(&m_rcThemeBtn, pt) != FALSE);
-        bool newHoverOptions = (::PtInRect(&m_rcOptionsBtn, pt) != FALSE);
-        if (newHover != m_hoveredRibbonIdx || newHoverTheme != m_hoverThemeBtn || newHoverOptions != m_hoverOptionsBtn) {
-            m_hoveredRibbonIdx = newHover;
-            m_hoverThemeBtn    = newHoverTheme;
-            m_hoverOptionsBtn  = newHoverOptions;
-            RECT rcTop = { 0, 0, 4000, HeaderH() };
-            ::InvalidateRect(m_hWnd, &rcTop, FALSE);
+        int newBanner = -1;
+        for (size_t i = 0; i < m_bannerButtons.size(); ++i) {
+            if (::PtInRect(&m_bannerButtons[i].bounds, pt)) { newBanner = (int)i; break; }
+        }
+        int newTop = HitTopbar(pt);
+        if (newSide != m_hoveredRibbonIdx || newBanner != m_hoveredBannerIdx || newTop != m_hoverTopId) {
+            m_hoveredRibbonIdx = newSide;
+            m_hoveredBannerIdx = newBanner;
+            m_hoverTopId       = newTop;
+            ::InvalidateRect(m_hWnd, nullptr, FALSE);
+            if (newSide >= 0 || newBanner >= 0 || newTop != TOP_NONE) {
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, m_hWnd, 0 };
+                ::TrackMouseEvent(&tme);
+            }
         }
         return 0;
     }
 
+    case WM_MOUSELEAVE:
+        if (m_hoveredRibbonIdx >= 0 || m_hoveredBannerIdx >= 0 || m_hoverTopId != TOP_NONE) {
+            m_hoveredRibbonIdx = -1;
+            m_hoveredBannerIdx = -1;
+            m_hoverTopId       = TOP_NONE;
+            ::InvalidateRect(m_hWnd, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) == HTCLIENT && reinterpret_cast<HWND>(wParam) == m_hWnd &&
+            (m_hoveredRibbonIdx >= 0 || m_hoveredBannerIdx >= 0 || m_hoverTopId != TOP_NONE)) {
+            ::SetCursor(::LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+
+    case WM_TIMER:
+        if (wParam == kBannerTimerId) {
+            bool busy = IsBusy();
+            if (busy || m_wasBusy) {
+                if (busy) ++m_progressPhase;
+                RECT rcBanner = { 0, TopbarH(), 1 << 15, HeaderH() };
+                ::InvalidateRect(m_hWnd, &rcBanner, FALSE);
+            }
+            m_wasBusy = busy;
+            return 0;
+        }
+        break;
+
     case WM_LBUTTONDOWN: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-        if (::PtInRect(&m_rcTabUninstaller, pt)) { OnCommand(IDM_MODE_UNINSTALLER); return 0; }
-        if (::PtInRect(&m_rcTabCleaner, pt))     { OnCommand(IDM_MODE_CLEANER);     return 0; }
-        if (::PtInRect(&m_rcZoomOutBtn, pt))     { OnCommand(IDM_ZOOM_OUT);         return 0; }
-        if (::PtInRect(&m_rcZoomResetBtn, pt))   { OnCommand(IDM_ZOOM_RESET);       return 0; }
-        if (::PtInRect(&m_rcZoomInBtn, pt))      { OnCommand(IDM_ZOOM_IN);          return 0; }
-        if (::PtInRect(&m_rcThemeBtn, pt))       { OnCommand(IDM_VIEW_THEME);       return 0; }
-        if (::PtInRect(&m_rcOptionsBtn, pt))     { OnCommand(IDM_OPEN_OPTIONS);     return 0; }
+        switch (HitTopbar(pt)) {
+            case TOP_TAB_UNINST:  OnCommand(IDM_MODE_UNINSTALLER); return 0;
+            case TOP_TAB_CLEANER: OnCommand(IDM_MODE_CLEANER);     return 0;
+            case TOP_ZOOM_OUT:    OnCommand(IDM_ZOOM_OUT);         return 0;
+            case TOP_ZOOM_RESET:  OnCommand(IDM_ZOOM_RESET);       return 0;
+            case TOP_ZOOM_IN:     OnCommand(IDM_ZOOM_IN);          return 0;
+            case TOP_THEME:       OnCommand(IDM_VIEW_THEME);       return 0;
+            case TOP_OPTIONS:     OnCommand(IDM_OPEN_OPTIONS);     return 0;
+            case TOP_PRIMARY:
+                OnCommand(m_appMode == AppMode::Uninstaller ? IDM_ACT_UNINSTALL : IDM_CLEAN_EXECUTE);
+                return 0;
+            default: break;
+        }
 
+        for (const auto& btn : m_bannerButtons) {
+            if (::PtInRect(&btn.bounds, pt)) {
+                OnCommand(btn.cmdId);
+                return 0;
+            }
+        }
         for (const auto& btn : m_ribbonButtons) {
             if (::PtInRect(&btn.bounds, pt)) {
                 OnCommand(btn.cmdId);
@@ -2381,8 +2663,9 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (nmhdr->code == LVN_ITEMCHANGED) {
                 auto* nmlv = reinterpret_cast<LPNMLISTVIEW>(lParam);
-                if (m_appMode == AppMode::SystemCleaner) {
+                if (m_appMode == AppMode::SystemCleaner && !m_populatingCleaner) {
                     SyncCleanerCheckStatesFromListView();
+                    ::InvalidateRect(m_hWnd, nullptr, FALSE);   // refresh recoverable-space summary
                 }
                 if ((nmlv->uChanged & LVIF_STATE) != 0) {
                     m_selectedFilteredIdx = nmlv->iItem;
@@ -2459,10 +2742,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_appMode == AppMode::Uninstaller) {
                 m_statusEngineText = TR(L"Prêt", L"Ready");
             }
-            RECT rc = {};
-            ::GetClientRect(m_hWnd, &rc);
-            RECT rcStatus = { 0, rc.bottom - StatusBarH(), rc.right, rc.bottom };
-            ::InvalidateRect(m_hWnd, &rcStatus, FALSE);
+            ::InvalidateRect(m_hWnd, nullptr, FALSE);
             return 0;
         }
         size_t allIdx = static_cast<size_t>(wParam);
@@ -2480,10 +2760,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     break;
                 }
             }
-            RECT rc = {};
-            ::GetClientRect(m_hWnd, &rc);
-            RECT rcStatus = { 0, rc.bottom - StatusBarH(), rc.right, rc.bottom };
-            ::InvalidateRect(m_hWnd, &rcStatus, FALSE);
+            ::InvalidateRect(m_hWnd, nullptr, FALSE);
         }
         return 0;
     }
@@ -2498,6 +2775,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_DESTROY:
+        ::KillTimer(m_hWnd, kBannerTimerId);
         m_cancelCleanerScan.store(true);
         if (m_cleanerThread.joinable()) m_cleanerThread.join();
         m_engine.StopBackgroundJobs();

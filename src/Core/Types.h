@@ -194,6 +194,31 @@ inline bool LowTextReferencesDir(const std::wstring& lowText, const std::wstring
     return false;
 }
 
+// Parse "#RRGGBB" or "RRGGBB" (surrounding spaces allowed) into a COLORREF
+inline bool ParseHexColor(const std::wstring& raw, COLORREF& out) {
+    std::wstring s = Trim(raw);
+    if (!s.empty() && s[0] == L'#') s = s.substr(1);
+    if (s.size() != 6) return false;
+    unsigned v = 0;
+    for (wchar_t c : s) {
+        v <<= 4;
+        if (c >= L'0' && c <= L'9') v |= (unsigned)(c - L'0');
+        else if (c >= L'a' && c <= L'f') v |= (unsigned)(c - L'a' + 10);
+        else if (c >= L'A' && c <= L'F') v |= (unsigned)(c - L'A' + 10);
+        else return false;
+    }
+    out = RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+    return true;
+}
+
+inline std::wstring NormalizeHexColor(const std::wstring& raw) {
+    COLORREF c = 0;
+    if (!ParseHexColor(raw, c)) return L"";
+    wchar_t buf[16] = {};
+    swprintf_s(buf, L"#%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c));
+    return buf;
+}
+
 enum class AppLanguage {
     French  = 0,
     English = 1
@@ -217,6 +242,10 @@ struct AppSettings {
     // 3. System Cleaner Thresholds
     uint32_t    largeFileMinMB    = 25;    // 10, 25, 50, 100, 500 MB
     uint32_t    duplicateMinKB    = 64;    // 1, 64, 1024, 10240 KB
+
+    // 4. Charte TN v2 contrast colors ("#RRGGBB", empty = theme default)
+    std::wstring accentColor;
+    std::wstring bannerColor;
 
     static AppSettings& Instance() {
         static AppSettings inst;
@@ -253,6 +282,15 @@ struct AppSettings {
         if (largeFileMinMB < 5) largeFileMinMB = 25;
         duplicateMinKB    = (uint32_t)::GetPrivateProfileIntW(L"Cleaner", L"DuplicateMinKB", 64, ini.c_str());
         if (duplicateMinKB < 1) duplicateMinKB = 64;
+
+        auto readHex = [&](const wchar_t* key) {
+            wchar_t buf[32] = {};
+            ::GetPrivateProfileStringW(L"UI", key, L"", buf, 32, ini.c_str());
+            COLORREF c = 0;
+            return ParseHexColor(buf, c) ? NormalizeHexColor(buf) : std::wstring();
+        };
+        accentColor = readHex(L"AccentColor");
+        bannerColor = readHex(L"BannerColor");
     }
 
     void Save() const {
@@ -275,6 +313,9 @@ struct AppSettings {
 
         writeInt(L"Cleaner", L"LargeFileMinMB", (int)largeFileMinMB);
         writeInt(L"Cleaner", L"DuplicateMinKB", (int)duplicateMinKB);
+
+        ::WritePrivateProfileStringW(L"UI", L"AccentColor", accentColor.c_str(), ini.c_str());
+        ::WritePrivateProfileStringW(L"UI", L"BannerColor", bannerColor.c_str(), ini.c_str());
     }
 };
 

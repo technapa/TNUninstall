@@ -16,6 +16,7 @@ struct RibbonButton {
     bool         isActive = false;
     bool         isDanger = false;
     bool         isPrimary = false;
+    int          groupLabelY = -1;   // sidebar: y of the sub-section label drawn above this item (-1 = none)
 };
 
 class MainWindow {
@@ -43,10 +44,12 @@ private:
 
     int   S(int v) const     { return static_cast<int>(std::round(v * m_scale)); }
     float SF(float v) const  { return v * m_scale; }
-    int   TopbarH() const    { return S(48); }
-    int   RibbonH() const    { return S(72); }
-    int   HeaderH() const    { return TopbarH() + RibbonH(); }
-    int   StatusBarH() const { return S(32); }
+    // Charte TN v2 layout metrics
+    int   TopbarH() const    { return S(64); }
+    int   BannerH() const    { return S(34); }
+    int   HeaderH() const    { return TopbarH() + BannerH(); }
+    int   StatusBarH() const { return S(28); }
+    int   SidebarW() const   { return S(270); }
     int   RightDockW() const { return AppSettings::Instance().showRightDock ? S(360) : 0; }
 
     HFONT              m_hFontRegular = nullptr;
@@ -82,14 +85,23 @@ private:
     std::atomic<bool>          m_cleanerScanning{false};
     std::atomic<bool>          m_cancelCleanerScan{false};
     std::thread                m_cleanerThread;
+    bool                       m_populatingCleaner = false;  // ignore LVN_ITEMCHANGED while rows are inserted
 
     bool               m_sizeJobRunning = false;
     bool               m_uninstallRunning = false;
     std::wstring       m_statusEngineText = L"Prêt";
     bool               m_isAdmin = false;
 
-    std::vector<RibbonButton> m_ribbonButtons;
+    std::vector<RibbonButton> m_ribbonButtons;   // sidebar navigation / actions
     int                m_hoveredRibbonIdx = -1;
+    std::vector<RibbonButton> m_bannerButtons;   // transparent banner buttons (right side)
+    int                m_hoveredBannerIdx = -1;
+    int                m_hoverTopId = 0;         // hovered topbar control (TopHit enum in .cpp)
+    int                m_progressPhase = 0;      // indeterminate banner progress animation
+    bool               m_wasBusy = false;
+    RECT               m_rcPrimaryBtn = {0, 0, 0, 0};
+    RECT               m_rcSearchBox  = {0, 0, 0, 0};
+    RECT               m_rcListCard   = {0, 0, 0, 0};
 
     // Topbar interactive hit rects
     RECT               m_rcTabUninstaller = {0, 0, 0, 0};
@@ -140,7 +152,11 @@ private:
     // Paint routines
     void OnPaint(HDC hdcWindow);
     void DrawTopbar(Gdiplus::Graphics& g, int width);
-    void DrawRibbon(Gdiplus::Graphics& g, int width);
+    void DrawSidebar(Gdiplus::Graphics& g, const RECT& rcSide);
+    void DrawBanner(Gdiplus::Graphics& g, int width);
+    void DrawCanvas(Gdiplus::Graphics& g);
+    int  HitTopbar(POINT pt) const;
+    bool IsBusy() const { return m_sizeJobRunning || m_cleanerScanning.load() || m_uninstallRunning; }
     void DrawRibbonVectorIcon(Gdiplus::Graphics& g, int cmdId, float cx, float cy, const Gdiplus::Color& col);
     void DrawRightDock(Gdiplus::Graphics& g, const RECT& rcDock);
     void DrawRightDockCleaner(Gdiplus::Graphics& g, const RECT& rcDock);

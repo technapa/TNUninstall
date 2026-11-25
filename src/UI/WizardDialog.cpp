@@ -42,33 +42,28 @@ void DrawModalButton(
     const ThemePalette& theme
 ) {
     Gdiplus::RectF rf((float)rc.left, (float)rc.top, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top));
-    Gdiplus::Color fillCol   = ToGdip(theme.panel);
-    Gdiplus::Color borderCol = ToGdip(theme.borderStrong);
-    Gdiplus::Color textCol   = ToGdip(theme.text);
+    // Charte TN v2: primary = accent (radius 8), secondary = borderless grey pill (radius 10)
+    Gdiplus::Color fillCol = ToGdip(isHovered ? theme.pillHover : theme.pill);
+    Gdiplus::Color textCol = ToGdip(theme.text);
+    float radius = 10.0f * scale;
 
     if (isDisabled) {
-        fillCol   = ToGdip(theme.panelAlt);
-        borderCol = ToGdip(theme.border);
-        textCol   = ToGdip(theme.muted);
+        fillCol = ToGdip(theme.pill);
+        textCol = ToGdip(theme.muted);
     } else if (isDanger) {
-        fillCol   = isHovered ? Gdiplus::Color(255, 190, 24, 34) : ToGdip(theme.danger);
-        borderCol = fillCol;
-        textCol   = Gdiplus::Color(255, 255, 255, 255);
+        fillCol = ToGdip(isHovered ? ThemePalette::Darken(theme.danger, 0.15) : theme.danger);
+        textCol = ToGdip(ThemePalette::ContrastText(theme.danger));
+        radius  = 8.0f * scale;
     } else if (isPrimary) {
-        fillCol   = isHovered ? Gdiplus::Color(255, 11, 83, 214) : ToGdip(theme.accent);
-        borderCol = fillCol;
-        textCol   = Gdiplus::Color(255, 255, 255, 255);
-    } else if (isHovered) {
-        fillCol   = ToGdip(theme.panelHover);
-        borderCol = ToGdip(theme.accent);
+        fillCol = ToGdip(isHovered ? theme.accentHover : theme.accent);
+        textCol = ToGdip(theme.accentText);
+        radius  = 8.0f * scale;
     }
 
     Gdiplus::SolidBrush br(fillCol);
-    Gdiplus::Pen pen(borderCol, 1.0f);
-    FillRoundRectGdip(g, rf, 5.0f * scale, br);
-    DrawRoundRectGdip(g, rf, 5.0f * scale, pen);
+    FillRoundRectGdip(g, rf, radius, br);
 
-    Gdiplus::Font font(L"Segoe UI", 13.0f * scale, (isPrimary || isDanger) ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font font((isPrimary || isDanger) ? UiFontFamily(true) : UiFontFamily(), 13.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush textBr(textCol);
     Gdiplus::StringFormat sf;
     sf.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -164,9 +159,9 @@ LRESULT CALLBACK ConfirmModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
 
             DrawTechNapaLogo(g, st->SF(32.0f), st->SF(33.0f), st->SF(16.0f), st->theme);
 
-            Gdiplus::Font fontTitle(L"Segoe UI", st->SF(15.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            Gdiplus::Font fontSub(L"Segoe UI", st->SF(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            Gdiplus::Font fontBody(L"Segoe UI", st->SF(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontTitle(UiFontFamily(true), st->SF(15.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontSub(UiFontFamily(), st->SF(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontBody(UiFontFamily(), st->SF(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
             Gdiplus::SolidBrush textBr(ToGdip(st->theme.text));
             Gdiplus::SolidBrush mutedBr(ToGdip(st->theme.muted));
@@ -374,9 +369,9 @@ LRESULT CALLBACK ContextMenuWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             Gdiplus::Pen borderPen(ToGdip(st->theme.borderStrong), 1.5f);
             g.DrawRectangle(&borderPen, 0, 0, w - 1, h - 1);
 
-            Gdiplus::Font fontReg(L"Segoe UI", st->SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            Gdiplus::Font fontBold(L"Segoe UI", st->SF(12.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            Gdiplus::Font fontKey(L"Segoe UI", st->SF(11.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontReg(UiFontFamily(), st->SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontBold(UiFontFamily(true), st->SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontKey(UiFontFamily(), st->SF(11.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
             for (size_t i = 0; i < st->entries.size(); ++i) {
                 const auto& e = st->entries[i];
@@ -659,10 +654,10 @@ LRESULT CALLBACK WizardWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 
         st->hFontRegular = ::CreateFontW(-st->S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            DEFAULT_PITCH | FF_DONTCARE, UiFontFamily());
         st->hFontBold = ::CreateFontW(-st->S(15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            DEFAULT_PITCH | FF_DONTCARE, UiFontFamily());
 
         RECT rc = {};
         ::GetClientRect(hWnd, &rc);
@@ -745,8 +740,8 @@ LRESULT CALLBACK WizardWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 
             DrawTechNapaLogo(g, st->SF(34.0f), st->SF(36.0f), st->SF(17.0f), st->theme);
 
-            Gdiplus::Font fontTitle(L"Segoe UI", st->SF(15.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            Gdiplus::Font fontSub(L"Segoe UI", st->SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontTitle(UiFontFamily(true), st->SF(15.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontSub(UiFontFamily(), st->SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::SolidBrush textBr(ToGdip(st->theme.text));
             Gdiplus::SolidBrush mutedBr(ToGdip(st->theme.muted));
 
@@ -879,7 +874,7 @@ bool WizardDialog::ShowConfirmModal(
         HDC hdcScr = ::GetDC(nullptr);
         if (hdcScr) {
             Gdiplus::Graphics g(hdcScr);
-            Gdiplus::Font fontBody(L"Segoe UI", st.SF(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fontBody(UiFontFamily(), st.SF(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::RectF layoutRect(0.0f, 0.0f, (float)textInnerW, 2000.0f);
             Gdiplus::RectF boundRect;
             g.MeasureString(st.message.c_str(), -1, &fontBody, layoutRect, &boundRect);
@@ -1118,8 +1113,33 @@ enum OptionsHitId {
     OPT_HIT_ADMIN_RELAUNCH,
     OPT_HIT_RESET_DEFAULTS,
     OPT_HIT_CANCEL,
-    OPT_HIT_SAVE
+    OPT_HIT_SAVE,
+    OPT_HIT_ACCENT_BASE    = 100,   // 100..105 accent swatches
+    OPT_HIT_BANNER_BASE    = 120,   // 120..125 banner swatches
+    OPT_HIT_COLORS_DEFAULT = 140,
+    OPT_HIT_ACCENT_EDIT    = 141,
+    OPT_HIT_BANNER_EDIT    = 142
 };
+
+struct ColorSwatch { const wchar_t* hex; const wchar_t* nameFr; const wchar_t* nameEn; };
+const ColorSwatch kAccentSwatches[6] = {
+    { L"#0F62FE", L"Bleu TN",         L"TN Blue" },
+    { L"#2E8B7A", L"Sarcelle",        L"Teal" },
+    { L"#EA670C", L"Orange TechNapa", L"TechNapa Orange" },
+    { L"#6929C4", L"Violet",          L"Purple" },
+    { L"#DA1E28", L"Rouge",           L"Red" },
+    { L"#262626", L"Graphite",        L"Graphite" }
+};
+const ColorSwatch kBannerSwatches[6] = {
+    { L"#16181D", L"Noir",           L"Black" },
+    { L"#0B1F3A", L"Bleu nuit",      L"Midnight Blue" },
+    { L"#0E3B36", L"Sarcelle foncé", L"Dark Teal" },
+    { L"#3A1F0B", L"Brun",           L"Brown" },
+    { L"#0F62FE", L"Bleu TN",        L"TN Blue" },
+    { L"#E3E7ED", L"Gris clair",     L"Light Grey" }
+};
+constexpr int IDC_OPT_ACCENT_EDIT = 3001;
+constexpr int IDC_OPT_BANNER_EDIT = 3002;
 
 struct OptionsHitZone {
     int  id = OPT_HIT_NONE;
@@ -1138,6 +1158,27 @@ struct OptionsModalState {
     bool           cacheClearedBadge = false;
     int            hoveredHitId = OPT_HIT_NONE;
     std::vector<OptionsHitZone> zones;
+
+    // "Apparence - couleurs de contraste" hex fields
+    HWND           hEditAccent = nullptr;
+    HWND           hEditBanner = nullptr;
+    HFONT          hEditFont = nullptr;
+    HBRUSH         hEditBrush = nullptr;
+    bool           syncingEdits = false;
+    RECT           rcAccentEdit = {0, 0, 0, 0};
+    RECT           rcBannerEdit = {0, 0, 0, 0};
+
+    void RebuildTheme() {
+        theme = ThemePalette::FromSettings(working);
+        if (hEditBrush) ::DeleteObject(hEditBrush);
+        hEditBrush = ::CreateSolidBrush(theme.panelAlt);
+    }
+    void SyncEdits() {
+        syncingEdits = true;
+        if (hEditAccent) ::SetWindowTextW(hEditAccent, working.accentColor.c_str());
+        if (hEditBanner) ::SetWindowTextW(hEditBanner, working.bannerColor.c_str());
+        syncingEdits = false;
+    }
 
     int   S(int v) const    { return static_cast<int>(std::round(v * scale)); }
     float SF(float v) const { return v * scale; }
@@ -1178,15 +1219,12 @@ void DrawSegmentPill(
 ) {
     Gdiplus::RectF r(x, y, w, h);
     Gdiplus::Color bgCol = active
-        ? ToGdip(theme.accent)
-        : (hovered ? ToGdip(theme.panelHover) : ToGdip(theme.panelAlt));
-    Gdiplus::Color borderCol = active ? ToGdip(theme.accent) : ToGdip(theme.borderStrong);
-    Gdiplus::Color txtCol = active ? Gdiplus::Color(255, 255, 255, 255) : ToGdip(theme.text);
+        ? ToGdip(hovered ? theme.accentHover : theme.accent)
+        : (hovered ? ToGdip(theme.pillHover) : ToGdip(theme.pill));
+    Gdiplus::Color txtCol = active ? ToGdip(theme.accentText) : ToGdip(theme.text);
 
     Gdiplus::SolidBrush bg(bgCol);
-    Gdiplus::Pen pen(borderCol, 1.0f);
-    FillRoundRectGdip(g, r, radius, bg);
-    DrawRoundRectGdip(g, r, radius, pen);
+    FillRoundRectGdip(g, r, std::max(radius, h * 0.30f), bg);
 
     Gdiplus::SolidBrush txtB(txtCol);
     Gdiplus::StringFormat sf;
@@ -1238,6 +1276,29 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
         }
         if (hit == OPT_HIT_NONE) return 0;
 
+        if (hit >= OPT_HIT_ACCENT_BASE && hit < OPT_HIT_ACCENT_BASE + 6) {
+            st->working.accentColor = kAccentSwatches[hit - OPT_HIT_ACCENT_BASE].hex;
+            st->RebuildTheme();
+            st->SyncEdits();
+            ::InvalidateRect(hWnd, nullptr, FALSE);
+            return 0;
+        }
+        if (hit >= OPT_HIT_BANNER_BASE && hit < OPT_HIT_BANNER_BASE + 6) {
+            st->working.bannerColor = kBannerSwatches[hit - OPT_HIT_BANNER_BASE].hex;
+            st->RebuildTheme();
+            st->SyncEdits();
+            ::InvalidateRect(hWnd, nullptr, FALSE);
+            return 0;
+        }
+        if (hit == OPT_HIT_COLORS_DEFAULT) {
+            st->working.accentColor.clear();
+            st->working.bannerColor.clear();
+            st->RebuildTheme();
+            st->SyncEdits();
+            ::InvalidateRect(hWnd, nullptr, FALSE);
+            return 0;
+        }
+
         switch (hit) {
         case OPT_HIT_LANG_FR:
             st->working.lang = AppLanguage::French;
@@ -1251,11 +1312,11 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             break;
         case OPT_HIT_THEME_LIGHT:
             st->working.darkTheme = false;
-            st->theme = ThemePalette::Light();
+            st->RebuildTheme();
             break;
         case OPT_HIT_THEME_DARK:
             st->working.darkTheme = true;
-            st->theme = ThemePalette::Dark();
+            st->RebuildTheme();
             break;
         case OPT_HIT_ZOOM_OUT:
             st->working.zoomPercent = std::max(80, st->working.zoomPercent - 10);
@@ -1313,7 +1374,8 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
         case OPT_HIT_RESET_DEFAULTS:
             st->working = AppSettings{};
             AppSettings::Instance().lang = st->working.lang;
-            st->theme = ThemePalette::Light();
+            st->RebuildTheme();
+            st->SyncEdits();
             ::SetWindowTextW(hWnd, L"Options & Préférences \u2014 TNUninstaller");
             break;
         case OPT_HIT_CANCEL:
@@ -1335,6 +1397,35 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
         ::InvalidateRect(hWnd, nullptr, FALSE);
         return 0;
     }
+
+    case WM_COMMAND:
+        if (st && HIWORD(wParam) == EN_CHANGE && !st->syncingEdits) {
+            int id = LOWORD(wParam);
+            if (id == IDC_OPT_ACCENT_EDIT || id == IDC_OPT_BANNER_EDIT) {
+                wchar_t buf[32] = {};
+                ::GetWindowTextW(reinterpret_cast<HWND>(lParam), buf, 32);
+                std::wstring txt = Trim(buf);
+                COLORREF c = 0;
+                if (txt.empty() || ParseHexColor(txt, c)) {   // empty = theme color; partial input is ignored
+                    std::wstring norm = txt.empty() ? std::wstring() : NormalizeHexColor(txt);
+                    if (id == IDC_OPT_ACCENT_EDIT) st->working.accentColor = norm;
+                    else                           st->working.bannerColor = norm;
+                    st->RebuildTheme();
+                    ::InvalidateRect(hWnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        break;
+
+    case WM_CTLCOLOREDIT:
+        if (st && st->hEditBrush) {
+            HDC hdcEdit = reinterpret_cast<HDC>(wParam);
+            ::SetTextColor(hdcEdit, st->theme.text);
+            ::SetBkColor(hdcEdit, st->theme.panelAlt);
+            return reinterpret_cast<LRESULT>(st->hEditBrush);
+        }
+        break;
 
     case WM_KEYDOWN:
         if (!st) break;
@@ -1388,29 +1479,35 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             g.FillRectangle(&panelBrush, 0, 0, w, headerH);
             g.FillRectangle(&panelBrush, 0, h - footerH, w, footerH);
 
-            Gdiplus::Pen borderPen(ToGdip(st->theme.border), 1.0f);
+            Gdiplus::Pen borderPen(ToGdip(st->theme.cardBorder), 1.0f);
             g.DrawLine(&borderPen, 0, headerH, w, headerH);
             g.DrawLine(&borderPen, 0, h - footerH, w, h - footerH);
 
-            // TechNapa Gear + Cube Logo in Header
-            float cx = st->SF(36.0f);
-            float cy = st->SF(34.0f);
-            Gdiplus::Pen gearPen(ToGdip(st->theme.tnOrange), st->SF(2.4f));
-            g.DrawEllipse(&gearPen, cx - st->SF(11.0f), cy - st->SF(11.0f), st->SF(22.0f), st->SF(22.0f));
-            for (int i = 0; i < 8; ++i) {
-                float a = i * 3.14159265f / 4.0f;
-                g.DrawLine(&gearPen,
-                    cx + std::cos(a) * st->SF(11.0f), cy + std::sin(a) * st->SF(11.0f),
-                    cx + std::cos(a) * st->SF(15.0f), cy + std::sin(a) * st->SF(15.0f));
+            // Logo tile (accent, radius 11) with the settings gear pictogram
+            {
+                Gdiplus::RectF tile(st->SF(16.0f), st->SF(14.0f), st->SF(40.0f), st->SF(40.0f));
+                Gdiplus::SolidBrush tileBr(ToGdip(st->theme.accent));
+                FillRoundRectGdip(g, tile, st->SF(11.0f), tileBr);
+                float cx = tile.X + tile.Width * 0.5f;
+                float cy = tile.Y + tile.Height * 0.5f;
+                Gdiplus::Pen gearPen(ToGdip(st->theme.accentText), st->SF(2.0f));
+                gearPen.SetStartCap(Gdiplus::LineCapRound);
+                gearPen.SetEndCap(Gdiplus::LineCapRound);
+                g.DrawEllipse(&gearPen, cx - st->SF(3.5f), cy - st->SF(3.5f), st->SF(7.0f), st->SF(7.0f));
+                for (int i = 0; i < 8; ++i) {
+                    float a = i * 3.14159265f / 4.0f;
+                    g.DrawLine(&gearPen,
+                        cx + std::cos(a) * st->SF(7.0f), cy + std::sin(a) * st->SF(7.0f),
+                        cx + std::cos(a) * st->SF(10.0f), cy + std::sin(a) * st->SF(10.0f));
+                }
             }
-            Gdiplus::SolidBrush cubeBrush(ToGdip(st->theme.accent));
-            g.FillRectangle(&cubeBrush, cx - st->SF(5.0f), cy - st->SF(5.0f), st->SF(10.0f), st->SF(10.0f));
 
-            Gdiplus::FontFamily ff(L"Segoe UI");
-            Gdiplus::Font fHeader(&ff, st->SF(15.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            Gdiplus::Font fSecTitle(&ff, st->SF(12.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::FontFamily ff(UiFontFamily());
+            Gdiplus::FontFamily ffSemi(UiFontFamily(true));
+            Gdiplus::Font fHeader(&ffSemi, st->SF(15.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font fSecTitle(&ffSemi, st->SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::Font fLabel(&ff, st->SF(12.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            Gdiplus::Font fLabelBold(&ff, st->SF(12.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::Font fLabelBold(&ffSemi, st->SF(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::Font fSub(&ff, st->SF(11.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
             Gdiplus::SolidBrush textBrush(ToGdip(st->theme.text));
@@ -1438,8 +1535,8 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             // =========================================================
             float card1H = st->SF(286.0f);
             Gdiplus::RectF rcLeft1(leftX, topY, colW, card1H);
-            FillRoundRectGdip(g, rcLeft1, st->SF(6.0f), panelBrush);
-            DrawRoundRectGdip(g, rcLeft1, st->SF(6.0f), borderPen);
+            FillRoundRectGdip(g, rcLeft1, st->SF(12.0f), panelBrush);
+            DrawRoundRectGdip(g, rcLeft1, st->SF(12.0f), borderPen);
 
             g.DrawString(
                 TR(L"INTERFACE & AFFICHAGE", L"INTERFACE & DISPLAY"),
@@ -1533,8 +1630,8 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             float card2Y = topY + card1H + st->SF(14.0f);
             float card2H = st->SF(148.0f);
             Gdiplus::RectF rcLeft2(leftX, card2Y, colW, card2H);
-            FillRoundRectGdip(g, rcLeft2, st->SF(6.0f), panelBrush);
-            DrawRoundRectGdip(g, rcLeft2, st->SF(6.0f), borderPen);
+            FillRoundRectGdip(g, rcLeft2, st->SF(12.0f), panelBrush);
+            DrawRoundRectGdip(g, rcLeft2, st->SF(12.0f), borderPen);
 
             g.DrawString(
                 TR(L"SEUILS DU NETTOYAGE SYSTÈME", L"SYSTEM CLEANER THRESHOLDS"),
@@ -1581,8 +1678,8 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             // =========================================================
             float rCard1H = st->SF(286.0f);
             Gdiplus::RectF rcRight1(rightX, topY, colW, rCard1H);
-            FillRoundRectGdip(g, rcRight1, st->SF(6.0f), panelBrush);
-            DrawRoundRectGdip(g, rcRight1, st->SF(6.0f), borderPen);
+            FillRoundRectGdip(g, rcRight1, st->SF(12.0f), panelBrush);
+            DrawRoundRectGdip(g, rcRight1, st->SF(12.0f), borderPen);
 
             g.DrawString(
                 TR(L"DÉSINSTALLATION & SÉCURITÉ", L"UNINSTALLER & SAFETY"),
@@ -1632,8 +1729,8 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             float rCard2Y = topY + rCard1H + st->SF(14.0f);
             float rCard2H = st->SF(148.0f);
             Gdiplus::RectF rcRight2(rightX, rCard2Y, colW, rCard2H);
-            FillRoundRectGdip(g, rcRight2, st->SF(6.0f), panelBrush);
-            DrawRoundRectGdip(g, rcRight2, st->SF(6.0f), borderPen);
+            FillRoundRectGdip(g, rcRight2, st->SF(12.0f), panelBrush);
+            DrawRoundRectGdip(g, rcRight2, st->SF(12.0f), borderPen);
 
             g.DrawString(
                 TR(L"MAINTENANCE & PRIVILÈGES", L"MAINTENANCE & PRIVILEGES"),
@@ -1681,6 +1778,109 @@ LRESULT CALLBACK OptionsModalWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
                         fLabelBold, st->theme, st->SF(5.0f));
                     st->AddZone(OPT_HIT_ADMIN_RELAUNCH, bx, by, bw, bh);
                 }
+            }
+
+            // =========================================================
+            // FULL-WIDTH CARD: APPARENCE - COULEURS DE CONTRASTE
+            // =========================================================
+            {
+                float cardY = topY + card1H + st->SF(14.0f) + card2H + st->SF(14.0f);
+                float cardW = (float)w - pad * 2.0f;
+                float cardH = st->SF(168.0f);
+                Gdiplus::RectF rcCard(leftX, cardY, cardW, cardH);
+                FillRoundRectGdip(g, rcCard, st->SF(12.0f), panelBrush);
+                DrawRoundRectGdip(g, rcCard, st->SF(12.0f), borderPen);
+
+                g.DrawString(TR(L"APPARENCE \u2014 COULEURS DE CONTRASTE", L"APPEARANCE \u2014 CONTRAST COLORS"),
+                    -1, &fSecTitle, Gdiplus::PointF(leftX + st->SF(14.0f), cardY + st->SF(12.0f)), &accentBrush);
+
+                float cRight = leftX + cardW - st->SF(14.0f);
+                {
+                    float bw = st->SF(170.0f), bh = st->SF(28.0f);
+                    float bx = cRight - bw, by = cardY + st->SF(8.0f);
+                    DrawSegmentPill(g, bx, by, bw, bh, TR(L"Couleurs par défaut", L"Default Colors"),
+                        false, st->hoveredHitId == OPT_HIT_COLORS_DEFAULT, fLabelBold, st->theme, st->SF(10.0f));
+                    st->AddZone(OPT_HIT_COLORS_DEFAULT, bx, by, bw, bh);
+                }
+
+                float editW = st->SF(112.0f), editH = st->SF(30.0f);
+                float swD = st->SF(26.0f), swGap = st->SF(10.0f);
+                float editX = cRight - editW;
+                float swStartX = editX - st->SF(18.0f) - (swD * 6.0f + swGap * 5.0f);
+
+                auto drawColorRow = [&](float rowY, const wchar_t* title, const wchar_t* desc,
+                                        const ColorSwatch (&sw)[6], const std::wstring& current, bool accentRow,
+                                        int hitBase, HWND hEdit, RECT& rcEditStore) {
+                    g.DrawString(title, -1, &fLabelBold, Gdiplus::PointF(leftX + st->SF(14.0f), rowY), &textBrush);
+                    g.DrawString(desc, -1, &fSub, Gdiplus::PointF(leftX + st->SF(14.0f), rowY + st->SF(17.0f)), &mutedBrush);
+                    float cy = rowY + st->SF(17.0f);
+                    for (int i = 0; i < 6; ++i) {
+                        COLORREF c = 0;
+                        ParseHexColor(sw[i].hex, c);
+                        float sx = swStartX + i * (swD + swGap);
+                        bool selected = (_wcsicmp(current.c_str(), sw[i].hex) == 0) || (current.empty() && accentRow && i == 0 && !st->theme.isDark);
+                        bool hov = (st->hoveredHitId == hitBase + i);
+                        if (selected || hov) {
+                            Gdiplus::Pen ring(ToGdip(selected ? st->theme.text : st->theme.borderStrong), st->SF(2.0f));
+                            g.DrawEllipse(&ring, sx - st->SF(3.0f), cy - swD * 0.5f - st->SF(3.0f), swD + st->SF(6.0f), swD + st->SF(6.0f));
+                        }
+                        Gdiplus::SolidBrush swBr(ToGdip(c));
+                        g.FillEllipse(&swBr, sx, cy - swD * 0.5f, swD, swD);
+                        Gdiplus::Pen edge(ToGdip(st->theme.cardBorder), 1.0f);
+                        g.DrawEllipse(&edge, sx, cy - swD * 0.5f, swD, swD);
+                        st->AddZone(hitBase + i, sx - st->SF(3.0f), cy - swD * 0.5f - st->SF(3.0f), swD + st->SF(6.0f), swD + st->SF(6.0f));
+                    }
+                    // #RRGGBB field (borderless EDIT inside a rounded frame)
+                    Gdiplus::RectF fr(editX, cy - editH * 0.5f, editW, editH);
+                    Gdiplus::SolidBrush frBr(ToGdip(st->theme.panelAlt));
+                    FillRoundRectGdip(g, fr, st->SF(8.0f), frBr);
+                    DrawRoundRectGdip(g, fr, st->SF(8.0f), borderPen);
+                    if (hEdit) {
+                        int ih = st->S(20);
+                        RECT want = { (LONG)(fr.X + st->SF(10.0f)), (LONG)(fr.Y + (editH - ih) * 0.5f),
+                                      (LONG)(fr.GetRight() - st->SF(8.0f)), (LONG)(fr.Y + (editH - ih) * 0.5f) + ih };
+                        if (!::EqualRect(&want, &rcEditStore)) {
+                            rcEditStore = want;
+                            ::MoveWindow(hEdit, want.left, want.top, want.right - want.left, want.bottom - want.top, TRUE);
+                        }
+                    }
+                };
+
+                drawColorRow(cardY + st->SF(46.0f),
+                    TR(L"Boutons principaux & sélection", L"Primary buttons & selection"),
+                    TR(L"Couleur d'accent (vide = couleur du thème)", L"Accent color (empty = theme color)"),
+                    kAccentSwatches, st->working.accentColor, true, OPT_HIT_ACCENT_BASE, st->hEditAccent, st->rcAccentEdit);
+                drawColorRow(cardY + st->SF(92.0f),
+                    TR(L"Bandeau de contraste", L"Contrast banner"),
+                    TR(L"Bandeau d'état sous la barre supérieure", L"Status banner below the top bar"),
+                    kBannerSwatches, st->working.bannerColor, false, OPT_HIT_BANNER_BASE, st->hEditBanner, st->rcBannerEdit);
+
+                // Live preview: banner strip + primary button
+                float pvY = cardY + st->SF(132.0f);
+                Gdiplus::RectF pv(leftX + st->SF(14.0f), pvY, cardW - st->SF(28.0f), st->SF(26.0f));
+                Gdiplus::SolidBrush pvBr(ToGdip(st->theme.banner));
+                FillRoundRectGdip(g, pv, st->SF(8.0f), pvBr);
+                Gdiplus::Pen pvLine(ToGdip(st->theme.bannerLine), 1.0f);
+                DrawRoundRectGdip(g, pv, st->SF(8.0f), pvLine);
+                Gdiplus::SolidBrush dotBr(ToGdip(st->theme.success));
+                g.FillEllipse(&dotBr, pv.X + st->SF(12.0f), pv.Y + pv.Height * 0.5f - st->SF(3.0f), st->SF(6.0f), st->SF(6.0f));
+                Gdiplus::SolidBrush pvText(ToGdip(st->theme.bannerText));
+                Gdiplus::SolidBrush pvMuted(ToGdip(st->theme.bannerMuted));
+                Gdiplus::StringFormat sfV;
+                sfV.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                g.DrawString(TR(L"Aperçu \u2014 Prêt", L"Preview \u2014 Ready"), -1, &fSub,
+                    Gdiplus::RectF(pv.X + st->SF(26.0f), pv.Y, st->SF(200.0f), pv.Height), &sfV, &pvText);
+                g.DrawString(TR(L"144 programmes \u00B7 85 Store", L"144 programs \u00B7 85 Store"), -1, &fSub,
+                    Gdiplus::RectF(pv.X + st->SF(230.0f), pv.Y, st->SF(260.0f), pv.Height), &sfV, &pvMuted);
+                float pbW = st->SF(130.0f);
+                Gdiplus::RectF pb(pv.GetRight() - pbW - st->SF(3.0f), pv.Y + st->SF(3.0f), pbW, pv.Height - st->SF(6.0f));
+                Gdiplus::SolidBrush pbBr(ToGdip(st->theme.accent));
+                FillRoundRectGdip(g, pb, st->SF(6.0f), pbBr);
+                Gdiplus::SolidBrush pbTx(ToGdip(st->theme.accentText));
+                Gdiplus::StringFormat sfC;
+                sfC.SetAlignment(Gdiplus::StringAlignmentCenter);
+                sfC.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                g.DrawString(TR(L"Bouton principal", L"Primary button"), -1, &fSub, pb, &sfC, &pbTx);
             }
 
             // =========================================================
@@ -1764,12 +1964,14 @@ OptionsResult WizardDialog::ShowOptionsModal(
     st.isAdmin = isAdmin;
     st.working = AppSettings::Instance();
     st.backup  = AppSettings::Instance();
-    st.theme   = st.working.darkTheme ? ThemePalette::Dark() : ThemePalette::Light();
+    st.theme   = ThemePalette::FromSettings(st.working);
+
+    st.hEditBrush = ::CreateSolidBrush(st.theme.panelAlt);
 
     int clientW = st.S(920);
-    int clientH = st.S(616);
+    int clientH = st.S(616 + 14 + 168);
 
-    DWORD wndStyle   = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    DWORD wndStyle   = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE | WS_CLIPCHILDREN;
     DWORD wndExStyle = WS_EX_DLGMODALFRAME;
     RECT rcAdjust = { 0, 0, clientW, clientH };
     ::AdjustWindowRectEx(&rcAdjust, wndStyle, FALSE, wndExStyle);
@@ -1797,6 +1999,24 @@ OptionsResult WizardDialog::ShowOptionsModal(
         hParent, nullptr, ::GetModuleHandleW(nullptr), &st
     );
 
+    if (hDlg) {
+        st.hEditFont = ::CreateFontW(-st.S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, UiFontFamily());
+        auto makeEdit = [&](int id) {
+            HWND hE = ::CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_UPPERCASE,
+                0, 0, 10, 10, hDlg, reinterpret_cast<HMENU>((INT_PTR)id), ::GetModuleHandleW(nullptr), nullptr);
+            ::SendMessageW(hE, WM_SETFONT, reinterpret_cast<WPARAM>(st.hEditFont), FALSE);
+            ::SendMessageW(hE, EM_LIMITTEXT, 7, 0);
+            ::SendMessageW(hE, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"#RRGGBB"));
+            return hE;
+        };
+        st.hEditAccent = makeEdit(IDC_OPT_ACCENT_EDIT);
+        st.hEditBanner = makeEdit(IDC_OPT_BANNER_EDIT);
+        st.SyncEdits();
+        ::InvalidateRect(hDlg, nullptr, FALSE);
+    }
+
     MSG msg = {};
     while (!st.done && ::GetMessageW(&msg, nullptr, 0, 0)) {
         if (msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE)) {
@@ -1811,6 +2031,8 @@ OptionsResult WizardDialog::ShowOptionsModal(
         ::EnableWindow(hParent, TRUE);
         ::SetForegroundWindow(hParent);
     }
+    if (st.hEditFont)  ::DeleteObject(st.hEditFont);
+    if (st.hEditBrush) ::DeleteObject(st.hEditBrush);
     return st.result;
 }
 
