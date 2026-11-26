@@ -21,9 +21,9 @@ BEGIN
             VALUE "CompanyName", "TechNapa"
             VALUE "FileDescription", "TNUninstaller - Desinstalleur et Nettoyeur de Residus"
             VALUE "FileVersion", "1.0.0.0"
-            VALUE "InternalName", "TNUninstaller.exe"
+            VALUE "InternalName", "TNUninstall.exe"
             VALUE "LegalCopyright", "Copyright (C) 2026 TechNapa"
-            VALUE "OriginalFilename", "TNUninstaller.exe"
+            VALUE "OriginalFilename", "TNUninstall.exe"
             VALUE "ProductName", "TNUninstaller"
             VALUE "ProductVersion", "1.0.0.0"
         END

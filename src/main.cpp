@@ -38,7 +38,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
             if (a.isMsi) ++msi;
             if (a.isTracedOnly) ++orphans;
         }
-        std::ofstream ofs("C:\\Antigravity\\TNUninstall\\build\\diag_report.txt", std::ios::trunc);
+        wchar_t exePath[MAX_PATH] = {};
+        ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::wstring reportPath(exePath);
+        const size_t slash = reportPath.find_last_of(L"\\/");
+        reportPath = (slash == std::wstring::npos ? std::wstring() : reportPath.substr(0, slash + 1)) + L"diag_report.txt";
+        std::ofstream ofs(reportPath.c_str(), std::ios::trunc);
         ofs << "Total=" << apps.size()
             << " Desktop=" << desk
             << " Store=" << store

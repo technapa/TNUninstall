@@ -1,12 +1,12 @@
 $ErrorActionPreference = "Stop"
 
-# 1. Stop any running instance of TNUninstaller
-Get-Process -Name "TNUninstaller" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# 1. Stop any running instance (new name and legacy name)
+Get-Process -Name "TNUninstall","TNUninstaller" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
-$projectDir = "C:\Antigravity\TNUninstall"
+$projectDir = $PSScriptRoot
 $buildDir   = "$projectDir\build"
-$publishDir = "C:\App\TNUninstaller"
+$publishDir = "C:\App\TNUninstall"
 
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
@@ -37,7 +37,7 @@ cl.exe /nologo /std:c++20 /EHsc /utf-8 /O2 /MT /W3 /DUNICODE /D_UNICODE ^
     UI\MainWindow.cpp ^
     "$buildDir\TNUninstaller.res" ^
     /Fo"$buildDir\\" ^
-    /Fe"$buildDir\TNUninstaller.exe" ^
+    /Fe"$buildDir\TNUninstall.exe" ^
     /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF
 if errorlevel 1 exit /b 1
 "@
@@ -51,9 +51,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "Echec de la compilation MSVC (Code $LASTEXITCODE)."
 }
 
-# 3. Publish immediately to C:\App\TNUninstaller\TNUninstaller.exe (Rule 6)
-Copy-Item -Force "$buildDir\TNUninstaller.exe" "$publishDir\TNUninstaller.exe"
+# 3. Publish immediately to C:\App\TNUninstall\TNUninstall.exe (Rule 6)
+Copy-Item -Force "$buildDir\TNUninstall.exe" "$publishDir\TNUninstall.exe"
 Copy-Item -Force "$projectDir\assets\icon.ico"  "$publishDir\icon.ico"
 
-$exeInfo = Get-Item "$publishDir\TNUninstaller.exe"
+$exeInfo = Get-Item "$publishDir\TNUninstall.exe"
 Write-Host "Build et publication reussis : $($exeInfo.FullName) ($([Math]::Round($exeInfo.Length / 1KB, 1)) Ko)"
