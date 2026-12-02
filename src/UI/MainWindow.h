@@ -75,6 +75,10 @@ private:
     int                m_sortColumn = 0;
     bool               m_sortAscending = true;
     int                m_selectedFilteredIdx = -1;
+    // Vue affichée lors du dernier remplissage de la liste (pour conserver la position).
+    AppCategory        m_listedCategory = AppCategory::DesktopApp;
+    bool               m_listedOrphans  = false;
+    bool               m_listPopulated  = false;
 
     // System Cleaner State
     CleanerTool                m_activeCleanerTool = CleanerTool::DiskCleanup;

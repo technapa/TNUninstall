@@ -236,8 +236,7 @@ void MainWindow::RebuildRibbonForMode() {
             { IDM_ACT_REMOVE_ENTRY, TRS(L"Retirer l'entrée",       L"Remove Entry"),    grpAct,  {}, false, false, false, false },
 
             { IDM_EXP_INSTALL_DIR,  TRS(L"Dossier d'installation", L"Install Folder"),  grpExp,  {}, false, false, false, false },
-            { IDM_EXP_REG_KEY,      TRS(L"Clé de registre",        L"Registry Key"),    grpExp,  {}, false, false, false, false },
-            { IDM_EXP_GOOGLE,       TRS(L"Recherche Web",          L"Web Search"),      grpExp,  {}, false, false, false, false }
+            { IDM_EXP_REG_KEY,      TRS(L"Clé de registre",        L"Registry Key"),    grpExp,  {}, false, false, false, false }
         };
         m_bannerButtons = {
             { IDM_VIEW_REFRESH,    TRS(L"Actualiser",    L"Refresh"),     L"", {}, false, false, false, false },
@@ -731,9 +730,29 @@ void MainWindow::ApplyFilterAndSort() {
 
 void MainWindow::PopulateListView() {
     if (!m_hListView || m_appMode != AppMode::Uninstaller) return;
+    // Mémorise la position (ligne sélectionnée, défilement, programme sélectionné)
+    // pour la retrouver après une désinstallation ou une actualisation.
+    const bool sameView = m_listPopulated && m_listedCategory == m_activeCategory && m_listedOrphans == m_onlyOrphans;
+    int prevSel = sameView ? ListView_GetNextItem(m_hListView, -1, LVNI_SELECTED) : -1;
+    int prevTop = sameView ? ListView_GetTopIndex(m_hListView) : 0;
+    // Lu depuis la ligne affichée : m_allItems a pu être remplacé par une nouvelle analyse.
+    std::wstring prevName, prevPub;
+    if (prevSel >= 0) {
+        wchar_t buf[512] = {};
+        ListView_GetItemText(m_hListView, prevSel, 0, buf, 512);
+        prevName = buf;
+        buf[0] = 0;
+        ListView_GetItemText(m_hListView, prevSel, 1, buf, 512);
+        prevPub = buf;
+    }
+    m_listedCategory = m_activeCategory;
+    m_listedOrphans  = m_onlyOrphans;
+    m_listPopulated  = true;
+
     ::SendMessageW(m_hListView, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(m_hListView);
 
+    int newSel = -1;
     for (size_t row = 0; row < m_filteredIndices.size(); ++row) {
         size_t allIdx = m_filteredIndices[row];
         const auto& it = m_allItems[allIdx];
@@ -766,11 +785,28 @@ void MainWindow::PopulateListView() {
             if (it.isMsi) archType += L" MSI";
         }
         ListView_SetItemText(m_hListView, (int)row, 5, const_cast<LPWSTR>(archType.c_str()));
+
+        if (newSel < 0 && !prevName.empty() && it.displayName == prevName && it.publisher == prevPub)
+            newSel = static_cast<int>(row);
     }
 
-    if (!m_filteredIndices.empty()) {
-        m_selectedFilteredIdx = 0;
-        ListView_SetItemState(m_hListView, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    const int count = static_cast<int>(m_filteredIndices.size());
+    if (count > 0) {
+        // Programme toujours présent : on le garde ; sinon (désinstallé) on prend
+        // celui qui a pris sa place, au même rang.
+        if (newSel < 0) newSel = (prevSel >= 0) ? std::min(prevSel, count - 1) : 0;
+        m_selectedFilteredIdx = newSel;
+        ListView_SetItemState(m_hListView, newSel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+
+        // Restaure le défilement, puis s'assure que la sélection est visible.
+        if (prevTop > 0) {
+            RECT rc = {};
+            if (ListView_GetItemRect(m_hListView, 0, &rc, LVIR_BOUNDS)) {
+                int h = rc.bottom - rc.top;
+                if (h > 0) ListView_Scroll(m_hListView, 0, std::min(prevTop, count - 1) * h);
+            }
+        }
+        ListView_EnsureVisible(m_hListView, newSel, FALSE);
     } else {
         m_selectedFilteredIdx = -1;
     }
@@ -1213,11 +1249,6 @@ void MainWindow::DrawRibbonVectorIcon(Gdiplus::Graphics& g, int cmdId, float cx,
         g.DrawLine(&pen, cx - s(3.0f), cy + s(3.0f), cx + s(3.0f), cy + s(3.0f));
         g.DrawLine(&pen, cx - s(3.0f), cy,           cx + s(1.5f), cy);
         g.DrawLine(&pen, cx - s(3.0f), cy - s(3.0f), cx,           cy - s(3.0f));
-        break;
-    case IDM_EXP_GOOGLE:
-        g.DrawEllipse(&pen, cx - s(6.5f), cy - s(6.5f), s(13.0f), s(13.0f));
-        g.DrawLine(&pen, cx - s(6.5f), cy, cx + s(6.5f), cy);
-        g.DrawArc(&pen, cx - s(3.2f), cy - s(6.5f), s(6.4f), s(13.0f), 0.0f, 360.0f);
         break;
     case IDM_EXP_EXPORT_HTML:
         g.DrawRectangle(&pen, cx - s(5.5f), cy - s(6.5f), s(11.0f), s(13.0f));
@@ -1817,6 +1848,13 @@ void MainWindow::OnPaint(HDC hdcWindow) {
     ::DeleteDC(hdcMem);
 }
 
+// Nom de programme raccourci pour l'intitulé du menu contextuel.
+static std::wstring ShortMenuName(const std::wstring& name) {
+    const size_t maxLen = 32;
+    if (name.size() <= maxLen) return name;
+    return name.substr(0, maxLen - 1) + L"…";
+}
+
 void MainWindow::ShowListContextMenu(POINT ptScreen) {
     if (m_appMode == AppMode::SystemCleaner) {
         const CleanerItem* pClean = GetSelectedCleanerItem();
@@ -1848,7 +1886,8 @@ void MainWindow::ShowListContextMenu(POINT ptScreen) {
     entries.push_back({ 0,                    L"",                                       L"",                             true,  false, false, false });
     entries.push_back({ IDM_EXP_INSTALL_DIR,  TRS(L"Ouvrir le dossier sur le disque",    L"Open Install Folder"),         L"Ctrl+D",                    false, false, false, pItem->installLocation.empty() });
     entries.push_back({ IDM_EXP_REG_KEY,      TRS(L"Inspecter dans le Registre",         L"Inspect in Registry Editor"),  L"Ctrl+R",                    false, false, false, pItem->regSubKey.empty() });
-    entries.push_back({ IDM_EXP_COPY_INFO,    TRS(L"Copier la fiche technique",          L"Copy Program Details"),        L"",                          false, false, false, false });
+    entries.push_back({ IDM_EXP_GOOGLE,       TRS(L"Rechercher « ", L"Search the web for \"") + ShortMenuName(pItem->displayName) + TRS(L" » sur le Web", L"\""), L"", false, false, false, pItem->displayName.empty() });
+    entries.push_back({ IDM_EXP_COPY_INFO,    TRS(L"Copier la fiche technique",         L"Copy Program Details"),        L"",                          false, false, false, false });
     entries.push_back({ 0,                    L"",                                       L"",                             true,  false, false, false });
     entries.push_back({ IDM_ACT_REMOVE_ENTRY, TRS(L"Retirer l'entrée de la liste",       L"Remove Entry from List"),      L"",                          false, false, false, false });
 
@@ -2294,9 +2333,32 @@ void MainWindow::ActionGoogleSearch() {
         std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
         const UninstallItem* p = GetSelectedItem();
         if (!p) return;
-        query = p->displayName + L" " + p->publisher;
+        query = p->displayName;
     }
-    std::wstring url = L"https://www.google.com/search?q=" + query;
+    if (query.empty()) return;
+
+    // Encodage URL (UTF-8, pourcentage) : espaces, &, #, +, accents... sinon la requête est tronquée.
+    std::string utf8;
+    int len = ::WideCharToMultiByte(CP_UTF8, 0, query.c_str(), static_cast<int>(query.size()), nullptr, 0, nullptr, nullptr);
+    if (len > 0) {
+        utf8.resize(static_cast<size_t>(len));
+        ::WideCharToMultiByte(CP_UTF8, 0, query.c_str(), static_cast<int>(query.size()), utf8.data(), len, nullptr, nullptr);
+    }
+    std::wstring encoded;
+    static const wchar_t* hex = L"0123456789ABCDEF";
+    for (unsigned char c : utf8) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            encoded += static_cast<wchar_t>(c);
+        } else if (c == ' ') {
+            encoded += L'+';
+        } else {
+            encoded += L'%';
+            encoded += hex[c >> 4];
+            encoded += hex[c & 0x0F];
+        }
+    }
+    std::wstring url = L"https://www.google.com/search?q=" + encoded;
     ::ShellExecuteW(m_hWnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 

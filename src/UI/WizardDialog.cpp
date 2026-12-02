@@ -319,6 +319,11 @@ void DrawMenuEntryIcon(Gdiplus::Graphics& g, int cmdId, float cx, float cy, floa
         g.DrawRectangle(&pen, cx + 1*u, cy - 5*u, 4*u, 4*u);
         g.DrawRectangle(&pen, cx - 5*u, cy + 1*u, 4*u, 4*u);
         break;
+    case IDM_EXP_GOOGLE:
+        // Loupe
+        g.DrawEllipse(&pen, cx - 5*u, cy - 5*u, 7*u, 7*u);
+        g.DrawLine(&pen, cx + 1*u, cy + 1*u, cx + 5*u, cy + 5*u);
+        break;
     case IDM_EXP_COPY_INFO:
     case IDM_EXP_EXPORT_HTML:
         g.DrawRectangle(&pen, cx - 4*u, cy - 5*u, 8*u, 10*u);
