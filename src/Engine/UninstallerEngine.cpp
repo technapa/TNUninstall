@@ -75,7 +75,11 @@ const std::vector<std::wstring>& ProtectedExactRoots() {
         std::vector<std::wstring> v;
         for (const wchar_t* env : envs) {
             std::wstring e = LowEnvDir(env);
-            if (!e.empty()) v.push_back(e);
+            if (e.empty()) continue;
+            v.push_back(e);
+            // Also keep the canonical spelling (e.g. %TEMP% may be stored as an 8.3 short path)
+            std::wstring c = ToLower(CanonicalizePath(e));
+            if (!c.empty() && c != e) v.push_back(c);
         }
         return v;
     }();
@@ -159,10 +163,65 @@ std::wstring Utf8ToWide(const std::string& s) {
 
 } // anonymous namespace
 
+namespace {
+
+// Profiles of every user (not only the current one): C:\Users\<name>, its AppData and its known folders,
+// and the whole Default / Default User / All Users templates.
+bool IsUserProfileRootOrKnownFolder(const std::wstring& low) {
+    static const std::wstring usersDir = LowEnvDir(L"%SystemDrive%\\Users");
+    if (usersDir.empty() || !LowPathIsUnder(low, usersDir) || low.size() == usersDir.size()) return false;
+    std::wstring rel = low.substr(usersDir.size() + 1);
+    std::vector<std::wstring> parts;
+    size_t start = 0;
+    while (start <= rel.size()) {
+        size_t bs = rel.find(L'\\', start);
+        if (bs == std::wstring::npos) bs = rel.size();
+        if (bs > start) parts.push_back(rel.substr(start, bs - start));
+        start = bs + 1;
+    }
+    if (parts.empty()) return true;
+    if (parts[0] == L"default" || parts[0] == L"default user" || parts[0] == L"all users") return true;
+    if (parts.size() == 1) return true;
+    static const wchar_t* known[] = { L"appdata", L"desktop", L"documents", L"downloads", L"pictures",
+                                      L"videos", L"music", L"favorites", L"onedrive", L"saved games" };
+    if (parts.size() == 2) {
+        for (const wchar_t* k : known) if (parts[1] == k) return true;
+    }
+    if (parts.size() == 3 && parts[1] == L"appdata") {
+        if (parts[2] == L"local" || parts[2] == L"roaming" || parts[2] == L"locallow") return true;
+    }
+    return false;
+}
+
+} // anonymous namespace
+
 bool UninstallerEngine::IsSystemOrSharedFolder(const std::wstring& dir) {
     std::wstring low = ToLower(NormalizeDirPath(dir));
     if (low.size() <= 3) return true; // Drive root (or empty / relative garbage)
-    if (low.find(L":\\") == std::wstring::npos && low.rfind(L"\\\\", 0) != 0) return true; // Not an absolute path
+    if (low.find(L":\\") == std::wstring::npos) return true; // Not an absolute drive path (UNC, device, relative)
+    if (low.compare(0, 2, L"\\\\") == 0 && low.compare(0, 4, L"\\\\?\\") != 0) return true; // UNC / device path
+
+    // Check the canonical form too: "..", 8.3 short names, trailing dots, "\\?\" prefixes and junctions
+    // must not let a protected folder slip through a purely textual comparison.
+    std::wstring canon = ToLower(CanonicalizePath(dir));
+    if (canon.size() <= 3) return true;
+    if (canon.compare(0, 2, L"\\\\") == 0 || canon.find(L":\\") != 1) return true;
+    if (canon != low && IsProtectedLowPath(canon)) return true;
+    if (low.compare(0, 4, L"\\\\?\\") == 0) return false; // Raw form not comparable; canonical form already checked
+    return IsProtectedLowPath(low);
+}
+
+bool UninstallerEngine::IsStorePackageFolder(const std::wstring& dir) {
+    // A direct child of %ProgramFiles%\WindowsApps, checked on the canonical path ("..", junctions...)
+    static const std::wstring waRoot = LowEnvDir(L"%ProgramFiles%\\WindowsApps");
+    if (waRoot.empty()) return false;
+    std::wstring canon = ToLower(CanonicalizePath(dir));
+    if (canon.size() <= waRoot.size() + 1 || !LowPathIsUnder(canon, waRoot)) return false;
+    return canon.find(L'\\', waRoot.size() + 1) == std::wstring::npos;
+}
+
+bool UninstallerEngine::IsProtectedLowPath(const std::wstring& low) {
+    if (IsUserProfileRootOrKnownFolder(low)) return true;
 
     for (const auto& root : ProtectedExactRoots()) {
         if (low == root) return true;
@@ -1210,7 +1269,8 @@ bool UninstallerEngine::OpenRegistryKeyInRegEdit(HKEY root, const std::wstring& 
         ::RegCloseKey(hRegeditApplet);
     }
 
-    HINSTANCE res = ::ShellExecuteW(nullptr, L"open", L"regedit.exe", L"/m", nullptr, SW_SHOWNORMAL);
+    static const std::wstring regeditPath = SystemToolPath(L"regedit.exe", false);
+    HINSTANCE res = ::ShellExecuteW(nullptr, L"open", regeditPath.c_str(), L"/m", nullptr, SW_SHOWNORMAL);
     return reinterpret_cast<INT_PTR>(res) > 32;
 }
 

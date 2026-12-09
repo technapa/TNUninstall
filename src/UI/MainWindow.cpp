@@ -2018,7 +2018,8 @@ void MainWindow::ActionOpenCleanerItemFolder() {
         ::ShellExecuteW(m_hWnd, L"explore", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else {
         std::wstring param = L"/select,\"" + path + L"\"";
-        ::ShellExecuteW(m_hWnd, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL);
+        static const std::wstring explorerPath = SystemToolPath(L"explorer.exe", false);
+        ::ShellExecuteW(m_hWnd, L"open", explorerPath.c_str(), param.c_str(), nullptr, SW_SHOWNORMAL);
     }
 }
 
@@ -2060,9 +2061,9 @@ void MainWindow::ActionOpenOptions() {
     if (!res.changed) return;
 
     if (res.relaunchAdminRequested && !m_isAdmin) {
-        wchar_t exePath[MAX_PATH] = {};
-        if (::GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
-            HINSTANCE hRes = ::ShellExecuteW(m_hWnd, L"runas", exePath, nullptr, nullptr, SW_SHOWNORMAL);
+        std::wstring exePath = GetSelfExePath();
+        if (!exePath.empty()) {
+            HINSTANCE hRes = ::ShellExecuteW(m_hWnd, L"runas", exePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             if (reinterpret_cast<INT_PTR>(hRes) > 32) {
                 ::DestroyWindow(m_hWnd);
                 return;
@@ -2382,8 +2383,24 @@ void MainWindow::ActionExportHtml() {
                 if (idx < m_allItems.size()) toExport.push_back(m_allItems[idx]);
             }
         }
-        if (UninstallerEngine::ExportToHtml(fileBuf, toExport)) {
-            ::ShellExecuteW(m_hWnd, L"open", fileBuf, nullptr, nullptr, SW_SHOWNORMAL);
+        // The file is opened right after export: force an HTML extension so it can never run as .bat/.cmd/.js...
+        std::wstring outPath = fileBuf;
+        std::wstring lowOut = ToLower(outPath);
+        auto endsWith = [&](const wchar_t* ext) {
+            size_t n = wcslen(ext);
+            return lowOut.size() >= n && lowOut.compare(lowOut.size() - n, n, ext) == 0;
+        };
+        if (!endsWith(L".html") && !endsWith(L".htm")) {
+            outPath += L".html";
+            // The dialog only asked about the name typed by the user: ask again for the renamed file
+            if (::GetFileAttributesW(outPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                std::wstring msg = outPath + TR(L"\n\nCe fichier existe déjà. Voulez-vous le remplacer ?",
+                                                L"\n\nThis file already exists. Do you want to replace it?");
+                if (::MessageBoxW(m_hWnd, msg.c_str(), L"TNUninstall", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+            }
+        }
+        if (UninstallerEngine::ExportToHtml(outPath, toExport)) {
+            ::ShellExecuteW(m_hWnd, L"open", outPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
     }
 }

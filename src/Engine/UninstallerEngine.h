@@ -46,6 +46,12 @@ public:
     // Such folders must never be treated as an application's own install folder or deleted as a leftover.
     static bool IsSystemOrSharedFolder(const std::wstring& dir);
 
+    // Same check on an already normalized, lower-cased path (no canonicalization)
+    static bool IsProtectedLowPath(const std::wstring& lowPath);
+
+    // True for a Store (MSIX) package install folder: %ProgramFiles%\WindowsApps\<package>
+    static bool IsStorePackageFolder(const std::wstring& dir);
+
     // True if the uninstall registry entry (or Store package registration) still exists
     static bool IsStillRegistered(const UninstallItem& item);
 

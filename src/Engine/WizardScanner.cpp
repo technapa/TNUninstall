@@ -53,6 +53,13 @@ std::wstring StripVersionAndArchSuffix(const std::wstring& name) {
 }
 
 bool DeleteDirectoryRecursive(const std::wstring& dirPath, RemovalSummary& summary) {
+    // A junction / symbolic link given as the starting folder: remove the link only, never its target's contents
+    DWORD rootAttr = ::GetFileAttributesW(dirPath.c_str());
+    if (rootAttr != INVALID_FILE_ATTRIBUTES && (rootAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        if (::RemoveDirectoryW(dirPath.c_str())) { ++summary.dirsDeleted; return true; }
+        ++summary.errorsCount;
+        return false;
+    }
     std::wstring pattern = dirPath + L"\\*";
     WIN32_FIND_DATAW fd = {};
     HANDLE hFind = ::FindFirstFileW(pattern.c_str(), &fd);
@@ -541,8 +548,9 @@ void WizardScanner::ScanCustomRules(
             if (::RegOpenKeyExW(hAppPaths, exeKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hSub) == ERROR_SUCCESS) {
                 DWORD type = 0;
                 wchar_t defVal[MAX_PATH * 2] = {};
-                DWORD cb = sizeof(defVal);
-                if (::RegQueryValueExW(hSub, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(defVal), &cb) == ERROR_SUCCESS) {
+                DWORD cb = sizeof(defVal) - sizeof(wchar_t); // keep the last wchar_t as a guaranteed terminator
+                if (::RegQueryValueExW(hSub, nullptr, nullptr, &type, reinterpret_cast<LPBYTE>(defVal), &cb) == ERROR_SUCCESS &&
+                    (type == REG_SZ || type == REG_EXPAND_SZ)) {
                     std::wstring valStr = ToLower(TrimQuotes(ExpandEnvStrings(defVal)));
                     if (LowPathIsUnder(valStr, lowLoc)) {
                         std::wstring fullSub = std::wstring(appPathsKey) + L"\\" + exeKey;
@@ -602,7 +610,14 @@ RemovalSummary WizardScanner::DeleteSelectedTraces(const std::vector<LeftoverTra
         if (!tr.checked) continue;
 
         if (tr.kind == TraceKind::Directory || tr.kind == TraceKind::MetroTrace) {
-            if (AppSettings::Instance().useRecycleBin && MovePathToRecycleBin(tr.displayPath)) {
+            // Re-check right before deleting: the folder may have been swapped since the scan
+            if (UninstallerEngine::IsSystemOrSharedFolder(tr.displayPath)) {
+                ++summary.errorsCount;
+                continue;
+            }
+            DWORD dirAttr = ::GetFileAttributesW(tr.displayPath.c_str());
+            bool isLink = dirAttr != INVALID_FILE_ATTRIBUTES && (dirAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            if (!isLink && AppSettings::Instance().useRecycleBin && MovePathToRecycleBin(tr.displayPath)) {
                 ++summary.dirsDeleted;
             } else {
                 DeleteDirectoryRecursive(tr.displayPath, summary);

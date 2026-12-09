@@ -18,26 +18,26 @@ on va faire notre version, mais tu attends avant de t'y mettre, tu réponds d'ab
 
 <details><summary>Actions (21)</summary>
 
-- `read_file` — {"Path":"C:\\Users\\tvbev\\.gemini\\config\\skills\\reverse-engineer-anything\\SKILL.md"}
-- `read_file` — {"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\mcp\\rea\\inspect_pe_resources.json"}
+- `read_file` — {"Path":"C:\\Users\\<utilisateur>\\.gemini\\config\\skills\\reverse-engineer-anything\\SKILL.md"}
+- `read_file` — {"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\mcp\\rea\\inspect_pe_resources.json"}
 - `call_mcp_tool` — {"Arguments":{"path":"C:\\App\\geek.exe"},"ServerName":"rea","ToolName":"open_binary"}
 - `call_mcp_tool` — {"Arguments":{},"ServerName":"rea","ToolName":"binary_session"}
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"ByteOffset":46080,"EndLine":1,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
-- `read_file` — {"ByteOffset":92160,"EndLine":1,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
-- `read_file` — {"ByteOffset":138240,"EndLine":1,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"ByteOffset":46080,"EndLine":1,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
+- `read_file` — {"ByteOffset":92160,"EndLine":1,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
+- `read_file` — {"ByteOffset":138240,"EndLine":1,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c
 - `call_mcp_tool` — {"Arguments":{},"ServerName":"rea","ToolName":"binary_overview"}
 - `call_mcp_tool` — {"Arguments":{"address":"0x6e8fd8","length":868},"ServerName":"rea","ToolName":"read_bytes"}
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"ByteOffset":46080,"EndLine":1,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
-- `read_file` — {"ByteOffset":92160,"EndLine":1,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"ByteOffset":46080,"EndLine":1,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
+- `read_file` — {"ByteOffset":92160,"EndLine":1,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8
 - `call_mcp_tool` — {"Arguments":{"case_sensitive":false,"mode":"literal","pattern":"G:\\Projects\\"},"ServerName":"rea","ToolName":"search_
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"EndLine":200,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":200,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
 - `call_mcp_tool` — {"Arguments":{"address":"0x6055c4"},"ServerName":"rea","ToolName":"xrefs"}
 
 </details>
@@ -53,8 +53,8 @@ on va faire notre version, mais tu attends avant de t'y mettre, tu réponds d'ab
 
 2. **Progress**
    - **Skills & Schemas Read**:
-     - `C:\Users\tvbev\.gemini\config\skills\reverse-engineer-anything\SKILL.md`
-     - REA MCP tool schemas in `C:\Users\tvbev\.gemini\antigravity\mcp\rea\`: `open_binary.json`, `inspect_pe_resources.json`, `binary_session.json`, `binary_overview.json`, `inspect_artifact.json`, `inspect_native_load_image.json`, `list_segments.json`, `search_strings.json`, `search_procedures.json`, `read_bytes.json`, `xrefs.json`, `analyze_function.json`.
+     - `C:\Users\<utilisateur>\.gemini\config\skills\reverse-engineer-anything\SKILL.md`
+     - REA MCP tool schemas in `C:\Users\<utilisateur>\.gemini\antigravity\mcp\rea\`: `open_binary.json`, `inspect_pe_resources.json`, `binary_session.json`, `binary_overview.json`, `inspect_artifact.json`, `inspect_native_load_image.json`, `list_segments.json`, `search_strings.json`, `search_procedures.json`, `read_bytes.json`, `xrefs.json`, `analyze_function.json`.
    - **REA MCP Operations Completed on `C:\App\geek.exe`**:
      - `open_binary` (`path: "C:\\App\\geek.exe"`) -> Bound target `C:\App\geek.exe` (`format: "pe"`, `kind: "executable"`, `architecture: "x86"`, `sha256: "9e0fe97cdc8200041a3a6dca75db98f5c74cebe8e13cc65b2118520bc9b9f71b"`).
      - `inspect_pe_resources` (`ev_680264b3df0bb1def6e200665b630319aa5f8c85f21b274673294dcb7ff8cb03`, output in `steps/11/output.txt`) -> Complete inventory of 215 PE resources across 444 directory entries.
@@ -139,11 +139,11 @@ on va faire notre version, mais tu attends avant de t'y mettre, tu réponds d'ab
 
 <details><summary>Actions (5)</summary>
 
-- `read_file` — {"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\mcp\\rea\\close_binary.json"}
+- `read_file` — {"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\mcp\\rea\\close_binary.json"}
 - `call_mcp_tool` — {"Arguments":{"procedure":"0x408b98"},"ServerName":"rea","ToolName":"analyze_function"}
-- `read_file` — {"EndLine":100,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"EndLine":100,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
-- `read_file` — {"EndLine":100,"Path":"C:\\Users\\tvbev\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":100,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":100,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
+- `read_file` — {"EndLine":100,"Path":"C:\\Users\\<utilisateur>\\.gemini\\antigravity\\brain\\5ef41ebb-b582-47e4-9862-9501725c8142\\.system_gene
 
 </details>
 
@@ -872,7 +872,7 @@ Le menu **Options & Préférences** a été intégré, compilé et publié dans 
 
 <details><summary>Actions (3)</summary>
 
-- `read_file` — {"Path":"C:\\Users\\tvbev\\.gemini\\config\\skills\\code-review\\SKILL.md"}
+- `read_file` — {"Path":"C:\\Users\\<utilisateur>\\.gemini\\config\\skills\\code-review\\SKILL.md"}
 - `read_file` — {"Path":"C:\\Antigravity\\TNUninstall\\src\\main.cpp"}
 - `read_file` — {"Path":"C:\\Antigravity\\TNUninstall\\src\\Engine\\UninstallerEngine.cpp","StartLine":801}
 
@@ -887,7 +887,7 @@ Le menu **Options & Préférences** a été intégré, compilé et publié dans 
         - Built **TNUninstaller** in native **C++20 (Win32 / GDI+ / MSVC x64 `/MT`)** reproducing Geek Uninstaller's engine (`CUninstaller`, `MetroAppsLoader`, `CFindIconJob`, `CFindSizeJob`, `CUninstallCache`, `CUninstallProcess::WaitForProcessAndChildren`, and the 4 leftover scanners `CScannerNormal`, `CScannerMSI`, `CScannerMetro`, `CScannerCustomRules`) styled with the **TechNapa / TNBuilder** graphical charter.
         - Added 4K/5K2K High-DPI scaling (`PerMonitorV2`), **Nettoyage Système** (`SystemCleaner`), custom GDI+ modals & context menus, silent uninstaller flags + live English-to-French external uninstaller translator, and the **Options & Préférences** modal (`ShowOptionsModal`) with instant FR/EN translation (`TR`/`TRS`).
      2. **Current User Request**:
-        - `/code-review verifie le code` (using skill `C:\Users\tvbev\.gemini\config\skills\code-review\SKILL.md`).
+        - `/code-review verifie le code` (using skill `C:\Users\<utilisateur>\.gemini\config\skills\code-review\SKILL.md`).
         - Perform a thorough senior code review of the entire `C:\Antigravity\TNUninstall\src\` codebase (checking correctness, security, performance, readability, and architecture), present actionable feedback ranked by severity (`MUST FIX`, `SHOULD FIX`, `CONSIDER`, `LOOKS GOOD`, `Verdict`), and **fix all identified `MUST FIX` and `SHOULD FIX` issues directly, recompile, and republish** to `C:\App\TNUninstaller\TNUninstaller.exe` per the user's autonomous execution rule.
 
 2. **Progress**
@@ -895,7 +895,7 @@ Le menu **Options & Préférences** a été intégré, compilé et publié dans 
      - Compiled and published `C:\App\TNUninstaller\TNUninstaller.exe` (`769.5 Ko`) with the Options modal (`WizardDialog::ShowOptionsModal`) and FR/EN localization.
      - Launched `C:\App\TNUninstaller\TNUninstaller.exe` as a daemon background task (`task-497`).
    - **Completed in Current Turn (Code Review Inspection)**:
-     - Read `C:\Users\tvbev\.gemini\config\skills\code-review\SKILL.md`.
+     - Read `C:\Users\<utilisateur>\.gemini\config\skills\code-review\SKILL.md`.
      - Read and audited all source files in `C:\Antigravity\TNUninstall\src\`:
        - `src/main.cpp`
        - `src/Core/Types.h`

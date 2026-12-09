@@ -20,6 +20,8 @@ void MeasureDirectory(const std::wstring& dirPath, const std::atomic<bool>& canc
     outBytes = 0;
     outFiles = 0;
     if (!DirExists(dirPath)) return;
+    DWORD rootAttr = ::GetFileAttributesW(dirPath.c_str());
+    if (rootAttr != INVALID_FILE_ATTRIBUTES && (rootAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return; // see DeleteDirectoryContents
 
     std::vector<std::wstring> stack;
     stack.push_back(NormalizeDirPath(dirPath));
@@ -56,6 +58,15 @@ void MeasureDirectory(const std::wstring& dirPath, const std::atomic<bool>& canc
 }
 
 void DeleteDirectoryContents(const std::wstring& dirPath, bool removeSelf, CleanerExecutionResult& res) {
+    // Never walk into a junction / symbolic link given as the starting folder: its target may be anywhere
+    // (System32, an antivirus folder...). Only the link itself may be removed.
+    DWORD rootAttr = ::GetFileAttributesW(dirPath.c_str());
+    if (rootAttr == INVALID_FILE_ATTRIBUTES) return;
+    if ((rootAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        if (removeSelf && ::RemoveDirectoryW(dirPath.c_str())) ++res.itemsCleaned;
+        else if (!removeSelf) ++res.errorsCount;
+        return;
+    }
     std::wstring pattern = dirPath + L"\\*";
     WIN32_FIND_DATAW fd = {};
     HANDLE hFind = ::FindFirstFileW(pattern.c_str(), &fd);

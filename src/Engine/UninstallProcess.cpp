@@ -1,4 +1,5 @@
 #include "UninstallProcess.h"
+#include "UninstallerEngine.h"
 
 namespace TN {
 
@@ -130,6 +131,10 @@ void TranslateExternalUninstallerWindows(const std::set<DWORD>& activePids) {
 std::vector<RunningProcessInfo> UninstallProcess::GetRunningProcessesInFolder(const std::wstring& installLocation) {
     std::vector<RunningProcessInfo> result;
     if (installLocation.empty()) return result;
+    // Never offer to close every process of a system or shared folder (C:\Program Files, a profile root...)
+    // (Store package folders under WindowsApps are the exception: their running processes must be found.)
+    if (UninstallerEngine::IsSystemOrSharedFolder(installLocation) &&
+        !UninstallerEngine::IsStorePackageFolder(installLocation)) return result;
 
     HANDLE hSnap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (hSnap == INVALID_HANDLE_VALUE) return result;
@@ -369,6 +374,19 @@ bool UninstallProcess::ExecuteAndWaitForChildren(
         }
     }
 
+    // Windows Installer: always the System32 copy, run from System32 (never from the install folder)
+    bool isMsiexec = false;
+    {
+        std::wstring lowExe = ToLower(exePath);
+        if (lowExe == L"msiexec" || lowExe == L"msiexec.exe") {
+            exePath = SystemToolPath(L"msiexec.exe", true);
+            isMsiexec = true;
+        }
+    }
+    wchar_t sysDirBuf[MAX_PATH] = {};
+    UINT sysLen = ::GetSystemDirectoryW(sysDirBuf, MAX_PATH);
+    std::wstring sysDir = (sysLen > 0 && sysLen < MAX_PATH) ? std::wstring(sysDirBuf) : std::wstring();
+
     int showMode = (item.category == AppCategory::StoreApp) ? SW_HIDE : SW_SHOWNORMAL;
 
     SHELLEXECUTEINFOW sei = {};
@@ -377,7 +395,7 @@ bool UninstallProcess::ExecuteAndWaitForChildren(
     sei.lpVerb       = L"open";
     sei.lpFile       = exePath.c_str();
     sei.lpParameters = params.empty() ? nullptr : params.c_str();
-    sei.lpDirectory  = item.installLocation.empty() ? nullptr : item.installLocation.c_str();
+    sei.lpDirectory  = (isMsiexec && !sysDir.empty()) ? sysDir.c_str() : (item.installLocation.empty() ? nullptr : item.installLocation.c_str());
     sei.nShow        = showMode;
 
     if (!::ShellExecuteExW(&sei)) {

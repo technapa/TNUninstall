@@ -27,7 +27,7 @@ if errorlevel 1 exit /b 1
 cd /d "$projectDir\src"
 rc.exe /nologo /fo "$buildDir\TNUninstaller.res" TNUninstaller.rc
 if errorlevel 1 exit /b 1
-cl.exe /nologo /std:c++20 /EHsc /utf-8 /O2 /MT /W3 /DUNICODE /D_UNICODE ^
+cl.exe /nologo /std:c++20 /EHsc /utf-8 /O2 /MT /W3 /sdl /guard:cf /DUNICODE /D_UNICODE ^
     main.cpp ^
     Engine\UninstallerEngine.cpp ^
     Engine\UninstallProcess.cpp ^
@@ -38,7 +38,7 @@ cl.exe /nologo /std:c++20 /EHsc /utf-8 /O2 /MT /W3 /DUNICODE /D_UNICODE ^
     "$buildDir\TNUninstaller.res" ^
     /Fo"$buildDir\\" ^
     /Fe"$buildDir\TNUninstall.exe" ^
-    /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF
+    /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF /guard:cf /CETCOMPAT /DEPENDENTLOADFLAG:0x800
 if errorlevel 1 exit /b 1
 "@
 

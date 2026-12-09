@@ -15,6 +15,10 @@
 #pragma comment(lib, "advapi32.lib")
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdShow) {
+    // Load DLLs only from System32 (never from the exe folder or the current directory): blocks DLL planting
+    // when the app runs elevated. Static imports are covered by /DEPENDENTLOADFLAG:0x800 in build.ps1.
+    ::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    ::SetDllDirectoryW(L"");
     ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     HRESULT hrCo = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -38,9 +42,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
             if (a.isMsi) ++msi;
             if (a.isTracedOnly) ++orphans;
         }
-        wchar_t exePath[MAX_PATH] = {};
-        ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-        std::wstring reportPath(exePath);
+        std::wstring reportPath = TN::GetSelfExePath();
         const size_t slash = reportPath.find_last_of(L"\\/");
         reportPath = (slash == std::wstring::npos ? std::wstring() : reportPath.substr(0, slash + 1)) + L"diag_report.txt";
         std::ofstream ofs(reportPath.c_str(), std::ios::trunc);

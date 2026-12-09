@@ -173,6 +173,73 @@ inline std::wstring NormalizeDirPath(const std::wstring& rawPath) {
     return p;
 }
 
+// Canonical absolute form of a path, used for security checks: resolves "." / ".." / "/" / trailing dots
+// (GetFullPathNameW), 8.3 short names (GetLongPathNameW) and, when the path exists, junctions and symbolic
+// links (GetFinalPathNameByHandleW). "\\?\C:\..." prefixes are reduced to "C:\...". Device paths ("\\.\")
+// and "\\?\" paths that are not drive paths return an empty string (callers must treat it as unsafe).
+inline std::wstring StripLongPathPrefix(const std::wstring& p) {
+    if (p.size() >= 8 && p.compare(0, 8, L"\\\\?\\UNC\\") == 0) return L"\\\\" + p.substr(8);
+    if (p.size() >= 6 && p.compare(0, 4, L"\\\\?\\") == 0 && p[5] == L':') return p.substr(4);
+    return p;
+}
+
+inline std::wstring CanonicalizePath(const std::wstring& rawPath) {
+    std::wstring p = NormalizeDirPath(rawPath);
+    if (p.empty()) return L"";
+    if (p.compare(0, 4, L"\\\\.\\") == 0 || p.compare(0, 4, L"\\\\?\\") == 0) {
+        p = StripLongPathPrefix(p);
+        if (p.compare(0, 4, L"\\\\?\\") == 0 || p.compare(0, 4, L"\\\\.\\") == 0) return L"";
+    }
+
+    DWORD need = ::GetFullPathNameW(p.c_str(), 0, nullptr, nullptr);
+    if (need == 0) return L"";
+    std::wstring full(need, L'\0');
+    DWORD got = ::GetFullPathNameW(p.c_str(), need, &full[0], nullptr);
+    if (got == 0 || got >= need) return L"";
+    full.resize(got);
+
+    DWORD needLong = ::GetLongPathNameW(full.c_str(), nullptr, 0);
+    if (needLong > 0) {
+        std::wstring longP(needLong, L'\0');
+        DWORD gotLong = ::GetLongPathNameW(full.c_str(), &longP[0], needLong);
+        if (gotLong > 0 && gotLong < needLong) { longP.resize(gotLong); full = longP; }
+    }
+
+    HANDLE h = ::CreateFileW(full.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD needFinal = ::GetFinalPathNameByHandleW(h, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (needFinal > 0) {
+            std::wstring fin(needFinal, L'\0');
+            DWORD gotFinal = ::GetFinalPathNameByHandleW(h, &fin[0], needFinal, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (gotFinal > 0 && gotFinal < needFinal) { fin.resize(gotFinal); full = StripLongPathPrefix(fin); }
+        }
+        ::CloseHandle(h);
+    }
+    return NormalizeDirPath(full);
+}
+
+// Absolute path of a Windows tool: "<System32>\msiexec.exe" (inSystem32) or "<Windows>\explorer.exe".
+// Launching tools by bare name lets a planted copy in the working directory run instead.
+inline std::wstring SystemToolPath(const wchar_t* exeName, bool inSystem32) {
+    wchar_t dir[MAX_PATH] = {};
+    UINT n = inSystem32 ? ::GetSystemDirectoryW(dir, MAX_PATH) : ::GetWindowsDirectoryW(dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return exeName;
+    return std::wstring(dir) + L"\\" + exeName;
+}
+
+// Full path of the running executable, without the MAX_PATH truncation of a fixed buffer ("" on failure)
+inline std::wstring GetSelfExePath() {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        DWORD n = ::GetModuleFileNameW(nullptr, &buf[0], (DWORD)buf.size());
+        if (n == 0) return L"";
+        if (n < buf.size()) { buf.resize(n); return buf; }
+        buf.resize(buf.size() * 2);
+    }
+    return L"";
+}
+
 // True when lowPath equals lowDir or lies inside it (directory-boundary aware, both already lower-cased)
 inline bool LowPathIsUnder(const std::wstring& lowPath, const std::wstring& lowDir) {
     if (lowDir.empty() || lowPath.size() < lowDir.size()) return false;
