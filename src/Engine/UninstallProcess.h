@@ -14,6 +14,9 @@ public:
     // Terminate a running process by PID
     static bool TerminateProcessById(DWORD pid);
 
+    // Terminate a process only if its PID still designates the same process (start time + image path)
+    static bool TerminateProcessIfSame(const RunningProcessInfo& info);
+
     // Split a command line ("C:\path\uninst.exe" /arg1 /arg2) into executable + parameters
     static void SplitCommandLine(const std::wstring& cmdLine, std::wstring& exeOut, std::wstring& paramsOut);
 

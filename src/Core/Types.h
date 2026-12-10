@@ -198,6 +198,16 @@ inline std::wstring CanonicalizePath(const std::wstring& rawPath) {
     if (got == 0 || got >= need) return L"";
     full.resize(got);
 
+    // F-4: never touch a network drive (a disconnected one would make every check wait for
+    // the network timeout). Such paths are treated as unresolvable, so they are left alone.
+    if (full.size() >= 3 && full[1] == L':') {
+        wchar_t root[4] = { full[0], L':', L'\\', L'\0' };
+        UINT dt = ::GetDriveTypeW(root);
+        if (dt == DRIVE_REMOTE || dt == DRIVE_NO_ROOT_DIR || dt == DRIVE_UNKNOWN) return L"";
+    } else {
+        return L"";  // UNC or other non-drive form
+    }
+
     DWORD needLong = ::GetLongPathNameW(full.c_str(), nullptr, 0);
     if (needLong > 0) {
         std::wstring longP(needLong, L'\0');
@@ -402,7 +412,10 @@ inline bool MovePathToRecycleBin(const std::wstring& path) {
     SHFILEOPSTRUCTW shfo = {};
     shfo.wFunc  = FO_DELETE;
     shfo.pFrom  = dblPath.c_str();
-    shfo.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    // FOF_WANTNUKEWARNING: if an item cannot go to the Recycle Bin (too big, no bin on
+    // the drive), Windows asks instead of destroying it silently (S-08).
+    shfo.hwnd   = ::GetActiveWindow();
+    shfo.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
     return (::SHFileOperationW(&shfo) == 0 && !shfo.fAnyOperationsAborted);
 }
 

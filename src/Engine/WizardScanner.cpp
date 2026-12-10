@@ -1,5 +1,6 @@
 #include "WizardScanner.h"
 #include "UninstallerEngine.h"
+#include "../Core/SafeDelete.h"
 
 namespace TN {
 
@@ -35,6 +36,88 @@ bool IsGenericStopWord(const std::wstring& lowWord) {
     return lowWord.size() < 4 || stopWords.count(lowWord) > 0;
 }
 
+// Security (S-07): a name used to build a path must be ONE plain segment.
+// Rejects separators, "..", names made only of dots/spaces and names ending with a dot
+// or a space (Windows trims those, so "X..." would designate the parent folder).
+bool IsSafePathSegment(const std::wstring& s) {
+    if (s.empty()) return false;
+    if (s.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) return false;
+    if (s.find(L"..") != std::wstring::npos) return false;
+    if (s.back() == L'.' || s.back() == L' ') return false;
+    if (s.find_first_not_of(L". ") == std::wstring::npos) return false;
+    return true;
+}
+
+// Security (S-07): registry key names directly under SOFTWARE (or under a publisher key)
+// that hold data for many programs and must never be offered for deletion.
+bool IsReservedRegistryName(const std::wstring& lowName) {
+    static const std::set<std::wstring> reserved = {
+        L"wow6432node", L"wow64", L"classes", L"microsoft", L"policies", L"clients",
+        L"registeredapplications", L"odbc", L"windows", L"currentversion", L"uninstall",
+        L"appdatalow", L"defaultusersettings", L"partner", L"oem", L"description",
+        L"intel", L"nvidia corporation", L"google", L"apple inc.", L"apple computer, inc.",
+        L"adobe", L"oracle", L"python", L"javasoft", L"khronos", L"macromedia"
+    };
+    return reserved.count(lowName) > 0;
+}
+
+// Security (S-07): back up a registry key to a .reg file before deleting it (or one of its
+// values). Files go to %APPDATA%\TNUninstaller\Backups\<date-time>\. Returns false if the
+// backup could not be written: the caller then keeps the key.
+bool BackupRegistryKey(HKEY root, const std::wstring& subKey, REGSAM wowFlag) {
+    static std::wstring sessionDir;
+    static int counter = 0;
+    if (sessionDir.empty()) {
+        std::wstring base = ExpandEnvStrings(L"%APPDATA%");
+        if (base.empty() || base.find(L'%') != std::wstring::npos) return false;
+        SYSTEMTIME stNow = {};
+        ::GetLocalTime(&stNow);
+        wchar_t stamp[32] = {};
+        swprintf_s(stamp, L"%04u%02u%02u-%02u%02u%02u", stNow.wYear, stNow.wMonth, stNow.wDay, stNow.wHour, stNow.wMinute, stNow.wSecond);
+        std::wstring d1 = base + L"\\TNUninstaller";
+        std::wstring d2 = d1 + L"\\Backups";
+        std::wstring d3 = d2 + L"\\" + stamp;
+        ::CreateDirectoryW(d1.c_str(), nullptr);
+        ::CreateDirectoryW(d2.c_str(), nullptr);
+        ::CreateDirectoryW(d3.c_str(), nullptr);
+        DWORD a = ::GetFileAttributesW(d3.c_str());
+        if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+        sessionDir = d3;
+    }
+    std::wstring rootName = GetRootKeyShortName(root);
+    if (rootName.empty() || subKey.empty() || subKey.find(L'"') != std::wstring::npos) return false;
+
+    wchar_t num[16] = {};
+    swprintf_s(num, L"%04d", ++counter);
+    std::wstring file = sessionDir + L"\\" + num + L".reg";
+    std::wstring regExe = SystemToolPath(L"reg.exe", true);
+    std::wstring cmd = L"\"" + regExe + L"\" export \"" + rootName + L"\\" + subKey + L"\" \"" + file + L"\" /y " +
+                       (wowFlag == KEY_WOW64_32KEY ? L"/reg:32" : L"/reg:64");
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    wchar_t sysDir[MAX_PATH] = {};
+    UINT n = ::GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (!::CreateProcessW(regExe.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                          (n > 0 && n < MAX_PATH) ? sysDir : nullptr, &si, &pi)) {
+        return false;
+    }
+    DWORD code = 1;
+    if (::WaitForSingleObject(pi.hProcess, 30000) == WAIT_OBJECT_0) {
+        ::GetExitCodeProcess(pi.hProcess, &code);
+    } else {
+        ::TerminateProcess(pi.hProcess, 1);
+    }
+    ::CloseHandle(pi.hThread);
+    ::CloseHandle(pi.hProcess);
+    return code == 0 && ::GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 std::wstring StripVersionAndArchSuffix(const std::wstring& name) {
     std::wstring s = Trim(name);
     // Remove parenthetical suffixes like (x64), (64-bit), (remove only)
@@ -52,59 +135,54 @@ std::wstring StripVersionAndArchSuffix(const std::wstring& name) {
     return Trim(s);
 }
 
-bool DeleteDirectoryRecursive(const std::wstring& dirPath, RemovalSummary& summary) {
-    // A junction / symbolic link given as the starting folder: remove the link only, never its target's contents
-    DWORD rootAttr = ::GetFileAttributesW(dirPath.c_str());
-    if (rootAttr != INVALID_FILE_ATTRIBUTES && (rootAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        if (::RemoveDirectoryW(dirPath.c_str())) { ++summary.dirsDeleted; return true; }
-        ++summary.errorsCount;
-        return false;
-    }
-    std::wstring pattern = dirPath + L"\\*";
-    WIN32_FIND_DATAW fd = {};
-    HANDLE hFind = ::FindFirstFileW(pattern.c_str(), &fd);
-    if (hFind != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.cFileName[0] == L'.' &&
-                (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
-                continue;
-            }
-            std::wstring full = dirPath + L"\\" + fd.cFileName;
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0) {
-                ::SetFileAttributesW(full.c_str(), fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
-            }
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                    ::RemoveDirectoryW(full.c_str());
-                } else {
-                    DeleteDirectoryRecursive(full, summary);
-                }
-            } else {
-                if (::DeleteFileW(full.c_str())) {
-                    ++summary.filesDeleted;
-                } else if (::MoveFileExW(full.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
-                    ++summary.scheduledForReboot;
-                } else {
-                    ++summary.errorsCount;
-                }
-            }
-        } while (::FindNextFileW(hFind, &fd));
-        ::FindClose(hFind);
-    }
+bool IsSafeDeleteTarget(const std::wstring& finalPath) {
+    return !UninstallerEngine::IsSystemOrSharedFolder(finalPath);
+}
 
-    DWORD attr = ::GetFileAttributesW(dirPath.c_str());
-    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY) != 0) {
-        ::SetFileAttributesW(dirPath.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
+bool IsSafeFileTarget(const std::wstring& finalPath) {
+    std::wstring low = ToLower(finalPath);
+    return low.size() > 3 && low.find(L":\\") == 1 && !UninstallerEngine::IsProtectedLowPath(low);
+}
+
+void AddStats(RemovalSummary& summary, const SafeDeleteStats& st) {
+    summary.filesDeleted       += st.files;
+    summary.dirsDeleted        += st.dirs;
+    summary.errorsCount        += st.errors;
+    summary.scheduledForReboot += st.rebootScheduled;
+}
+
+// Security (F-1): handle-based deletion. The real path of the opened folder is checked
+// again, and nothing inside can be swapped for a link while it is being deleted.
+bool DeleteDirectoryRecursive(const std::wstring& dirPath, RemovalSummary& summary) {
+    SafeDeleteStats st;
+    bool ok = SafeDeleteTree(dirPath, true, st, IsSafeDeleteTarget);
+    AddStats(summary, st);
+    if (!ok && st.rebootScheduled > 0) {
+        // Locked files left inside: the (now nearly empty) folder goes at next reboot
+        if (::MoveFileExW(dirPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) ++summary.scheduledForReboot;
     }
-    if (::RemoveDirectoryW(dirPath.c_str())) {
-        ++summary.dirsDeleted;
-        return true;
-    } else if (::MoveFileExW(dirPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
-        ++summary.scheduledForReboot;
-        return true;
+    return ok;
+}
+
+// Security (F-1 / F-2): a file trace is re-checked from its open handle and deleted through it.
+void DeleteFileTrace(const std::wstring& path, RemovalSummary& summary) {
+    SafeDeleteStats st;
+    if (SafeDeleteSingleFile(path, st, IsSafeFileTarget)) {
+        AddStats(summary, st);
+        return;
     }
-    ++summary.errorsCount;
-    return false;
+    DWORD err = ::GetLastError();
+    // In use: plain files only, and only if the path still passes the check
+    DWORD attr = ::GetFileAttributesW(path.c_str());
+    if (st.errors > 0 && attr != INVALID_FILE_ATTRIBUTES &&
+        (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
+        IsSafeFileTarget(CanonicalizePath(path)) &&
+        ::MoveFileExW(path.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
+        --st.errors;
+        ++st.rebootScheduled;
+    }
+    (void)err;
+    AddStats(summary, st);
 }
 
 } // anonymous namespace
@@ -114,7 +192,8 @@ std::vector<AppToken> WizardScanner::BuildSafeTokens(const UninstallItem& item) 
     auto addToken = [&](const std::wstring& text, bool strong) {
         std::wstring clean = Trim(text);
         if (clean.empty() || IsGenericStopWord(ToLower(clean))) return;
-        if (clean.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) return; // not a single path segment
+        if (!IsSafePathSegment(clean)) return; // not a single plain path segment (S-07)
+        if (IsReservedRegistryName(ToLower(clean))) return; // folder/key shared by many programs (S-07)
         for (auto& t : tokens) {
             if (::_wcsicmp(t.text.c_str(), clean.c_str()) == 0) {
                 t.strong = t.strong || strong;
@@ -207,7 +286,14 @@ void WizardScanner::ScanNormalFiles(
         std::wstring normLoc = NormalizeDirPath(item.installLocation);
         std::wstring lowLoc  = ToLower(normLoc);
         if (lowLoc.size() > 10 && !UninstallerEngine::IsSystemOrSharedFolder(normLoc)) {
-            addFileTrace(normLoc, TraceKind::Directory, TR(L"Dossier d'installation résiduel", L"Leftover installation folder"), true);
+            // Security (S-07): an install folder that is in fact the publisher's folder
+            // ("C:\Program Files\NVIDIA Corporation") or a shared name is listed unchecked.
+            std::wstring leaf = normLoc.substr(normLoc.find_last_of(L"\\/") + 1);
+            std::wstring lowLeaf = ToLower(leaf);
+            std::wstring lowPub  = ToLower(StripVersionAndArchSuffix(item.publisher));
+            bool looksShared = (!lowPub.empty() && (lowLeaf == lowPub || lowLeaf == ToLower(Trim(item.publisher)))) ||
+                               IsGenericStopWord(lowLeaf) || IsReservedRegistryName(lowLeaf);
+            addFileTrace(normLoc, TraceKind::Directory, TR(L"Dossier d'installation résiduel", L"Leftover installation folder"), !looksShared);
         }
     }
 
@@ -223,7 +309,7 @@ void WizardScanner::ScanNormalFiles(
     };
 
     std::wstring cleanPub = StripVersionAndArchSuffix(item.publisher);
-    bool validPub = !IsGenericStopWord(ToLower(cleanPub));
+    bool validPub = !IsGenericStopWord(ToLower(cleanPub)) && IsSafePathSegment(cleanPub);  // S-07
 
     for (const auto& [rootDir, label] : roots) {
         if (cancelFlag.load() || rootDir.empty()) continue;
@@ -342,13 +428,17 @@ void WizardScanner::ScanNormalRegistry(
 
     // 2. Check HKCU\Software & HKLM\SOFTWARE (64-bit & WOW6432Node)
     std::wstring cleanPub = StripVersionAndArchSuffix(item.publisher);
-    bool validPub = !IsGenericStopWord(ToLower(cleanPub));
+    bool validPub = !IsGenericStopWord(ToLower(cleanPub)) && IsSafePathSegment(cleanPub);  // S-07
 
     for (const auto& token : appTokens) {
         if (cancelFlag.load()) break;
+        // Security (S-07): never offer shared keys (WOW6432Node, Classes, Microsoft, Policies...)
+        if (IsReservedRegistryName(ToLower(token.text))) continue;
+        // A key found only by its name directly under SOFTWARE is listed, but pre-checked
+        // only on the user side: machine-wide keys (HKLM) are left for the user to tick.
         addRegKeyTrace(HKEY_CURRENT_USER,  L"Software\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration utilisateur (HKCU)", L"User configuration key (HKCU)"), token.strong);
-        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 64-bit)", L"Machine configuration key (HKLM 64-bit)"), token.strong);
-        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 32-bit)", L"Machine configuration key (HKLM 32-bit)"), token.strong);
+        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 64-bit)", L"Machine configuration key (HKLM 64-bit)"), false);
+        addRegKeyTrace(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé de configuration machine (HKLM 32-bit)", L"Machine configuration key (HKLM 32-bit)"), false);
 
         if (validPub) {
             addRegKeyTrace(HKEY_CURRENT_USER,  L"Software\\" + cleanPub + L"\\" + token.text, KEY_WOW64_64KEY, TR(L"Clé Éditeur\\Produit (HKCU)", L"Publisher\\Product key (HKCU)"), token.strong);
@@ -603,10 +693,12 @@ std::vector<LeftoverTraceItem> WizardScanner::ScanAllLeftovers(
     return traces;
 }
 
-RemovalSummary WizardScanner::DeleteSelectedTraces(const std::vector<LeftoverTraceItem>& traces) {
+RemovalSummary WizardScanner::DeleteSelectedTraces(const std::vector<LeftoverTraceItem>& traces, bool forcePermanent) {
     RemovalSummary summary;
+    const bool useRecycle = AppSettings::Instance().useRecycleBin && !forcePermanent;
 
-    for (const auto& tr : traces) {
+    for (size_t idx = 0; idx < traces.size(); ++idx) {
+        const auto& tr = traces[idx];
         if (!tr.checked) continue;
 
         if (tr.kind == TraceKind::Directory || tr.kind == TraceKind::MetroTrace) {
@@ -617,28 +709,36 @@ RemovalSummary WizardScanner::DeleteSelectedTraces(const std::vector<LeftoverTra
             }
             DWORD dirAttr = ::GetFileAttributesW(tr.displayPath.c_str());
             bool isLink = dirAttr != INVALID_FILE_ATTRIBUTES && (dirAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-            if (!isLink && AppSettings::Instance().useRecycleBin && MovePathToRecycleBin(tr.displayPath)) {
-                ++summary.dirsDeleted;
+            if (!isLink && useRecycle) {
+                // Security (S-08): if the Recycle Bin refuses, keep the folder and let the user decide.
+                if (MovePathToRecycleBin(tr.displayPath)) {
+                    ++summary.dirsDeleted;
+                } else if (::GetFileAttributesW(tr.displayPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    summary.recycleRefused.push_back(idx);
+                }
             } else {
                 DeleteDirectoryRecursive(tr.displayPath, summary);
             }
         } else if (tr.kind == TraceKind::File || tr.kind == TraceKind::Shortcut) {
-            if (AppSettings::Instance().useRecycleBin && MovePathToRecycleBin(tr.displayPath)) {
-                ++summary.filesDeleted;
-            } else {
-                DWORD attr = ::GetFileAttributesW(tr.displayPath.c_str());
-                if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY) != 0) {
-                    ::SetFileAttributesW(tr.displayPath.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
-                }
-                if (::DeleteFileW(tr.displayPath.c_str())) {
+            // Security (F-2): re-check a file trace right before deleting it, like folders
+            if (!IsSafeFileTarget(CanonicalizePath(tr.displayPath))) {
+                ++summary.errorsCount;
+                continue;
+            }
+            if (useRecycle) {
+                if (MovePathToRecycleBin(tr.displayPath)) {
                     ++summary.filesDeleted;
-                } else if (::MoveFileExW(tr.displayPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
-                    ++summary.scheduledForReboot;
-                } else {
-                    ++summary.errorsCount;
+                } else if (::GetFileAttributesW(tr.displayPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    summary.recycleRefused.push_back(idx);
                 }
+            } else {
+                DeleteFileTrace(tr.displayPath, summary);
             }
         } else if (tr.kind == TraceKind::RegistryValue || (!tr.regValueName.empty() && tr.kind == TraceKind::MsiTrace)) {
+            if (!BackupRegistryKey(tr.regRoot, tr.regSubKey, tr.regWow64Flag)) {
+                ++summary.errorsCount;  // no backup, no delete (S-07)
+                continue;
+            }
             HKEY hKey = nullptr;
             if (::RegOpenKeyExW(tr.regRoot, tr.regSubKey.c_str(), 0, KEY_SET_VALUE | tr.regWow64Flag, &hKey) == ERROR_SUCCESS) {
                 if (::RegDeleteValueW(hKey, tr.regValueName.c_str()) == ERROR_SUCCESS) {
@@ -651,6 +751,10 @@ RemovalSummary WizardScanner::DeleteSelectedTraces(const std::vector<LeftoverTra
                 ++summary.errorsCount;
             }
         } else if (tr.kind == TraceKind::RegistryKey || tr.kind == TraceKind::MsiTrace) {
+            if (!BackupRegistryKey(tr.regRoot, tr.regSubKey, tr.regWow64Flag)) {
+                ++summary.errorsCount;  // no backup, no delete (S-07)
+                continue;
+            }
             size_t slash = tr.regSubKey.find_last_of(L'\\');
             if (slash != std::wstring::npos) {
                 std::wstring parentSub = tr.regSubKey.substr(0, slash);

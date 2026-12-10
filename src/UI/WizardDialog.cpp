@@ -601,12 +601,62 @@ void ExecuteWizardAction(HWND hWnd, WizardState* st, int id) {
 
         if (!st->pItem->installLocation.empty()) {
             auto running = UninstallProcess::GetRunningProcessesInFolder(st->pItem->installLocation);
-            for (const auto& rp : running) {
-                UninstallProcess::TerminateProcessById(rp.pid);
+            if (!running.empty()) {
+                // Security (S-09): ask before closing programs, like the main window does.
+                std::wstringstream ss;
+                ss << running.size()
+                   << TR(L" programme(s) de ce dossier est/sont encore ouvert(s) :\n",
+                         L" program(s) from this folder are still running:\n");
+                for (const auto& rp : running) {
+                    ss << L"• " << rp.exeName << L" (PID " << rp.pid << L")\n";
+                }
+                ss << TR(L"\nFermer ces programmes avant de supprimer les résidus ? Le travail non enregistré sera perdu.",
+                         L"\nClose these programs before deleting the leftovers? Unsaved work will be lost.");
+                if (!WizardDialog::ShowConfirmModal(
+                        hWnd,
+                        TR(L"Programmes en cours d'exécution", L"Running Programs"),
+                        st->pItem->displayName,
+                        ss.str(),
+                        TR(L"Fermer & Continuer", L"Close & Continue"),
+                        TR(L"Annuler", L"Cancel"),
+                        true,
+                        st->theme,
+                        st->scale)) {
+                    return;
+                }
+                for (const auto& rp : running) {
+                    UninstallProcess::TerminateProcessIfSame(rp);
+                }
             }
         }
 
         RemovalSummary sum = WizardScanner::DeleteSelectedTraces(st->traces);
+        if (!sum.recycleRefused.empty()) {
+            // Security (S-08): the Recycle Bin refused some items; never destroy them without asking.
+            std::wstringstream ask;
+            ask << sum.recycleRefused.size()
+                << TR(L" élément(s) n'ont pas pu être envoyés à la Corbeille (trop volumineux, lecteur sans Corbeille ou refus).\n\nLes supprimer définitivement ? Cette action est irréversible.",
+                      L" item(s) could not be sent to the Recycle Bin (too large, drive without Recycle Bin, or declined).\n\nDelete them permanently? This cannot be undone.");
+            if (WizardDialog::ShowConfirmModal(
+                    hWnd,
+                    TR(L"Suppression définitive", L"Permanent Delete"),
+                    st->pItem->displayName,
+                    ask.str(),
+                    TR(L"Supprimer définitivement", L"Delete Permanently"),
+                    TR(L"Conserver", L"Keep"),
+                    true,
+                    st->theme,
+                    st->scale)) {
+                std::vector<LeftoverTraceItem> second = st->traces;
+                for (auto& t : second) t.checked = false;
+                for (size_t i : sum.recycleRefused) second[i].checked = true;
+                RemovalSummary s2 = WizardScanner::DeleteSelectedTraces(second, true);
+                sum.filesDeleted       += s2.filesDeleted;
+                sum.dirsDeleted        += s2.dirsDeleted;
+                sum.scheduledForReboot += s2.scheduledForReboot;
+                sum.errorsCount        += s2.errorsCount;
+            }
+        }
         st->cleanedAnything = true;
 
         std::wstringstream msg;

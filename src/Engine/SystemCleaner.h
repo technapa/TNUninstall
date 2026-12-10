@@ -33,6 +33,7 @@ struct CleanerExecutionResult {
     size_t   itemsCleaned = 0;
     uint64_t bytesFreed = 0;
     size_t   errorsCount = 0;
+    std::vector<size_t> recycleRefused;  // indexes kept because the Recycle Bin refused them
 };
 
 struct DiskSpaceInfo {
@@ -55,8 +56,12 @@ public:
     );
 
     // Execute cleanup of checked items
+    // True for Windows, Program Files, ProgramData, a whole drive, or anything containing them (S-14)
+    static bool IsOsOrProgramsFolder(const std::wstring& dir);
+
     static CleanerExecutionResult ExecuteCleanup(
-        const std::vector<CleanerItem>& items
+        const std::vector<CleanerItem>& items,
+        bool forcePermanent = false
     );
 
 private:

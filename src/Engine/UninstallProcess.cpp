@@ -198,6 +198,30 @@ std::vector<RunningProcessInfo> UninstallProcess::GetRunningProcessesStartedAfte
     return result;
 }
 
+bool UninstallProcess::TerminateProcessIfSame(const RunningProcessInfo& info) {
+    // Security (S-09): the PID may have been reused while the user read the question.
+    // Kill only if the process still has the same start time and executable path.
+    HANDLE hProc = ::OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, info.pid);
+    if (!hProc) return false;
+    bool same = false;
+    FILETIME ftCreate = {}, ftExit = {}, ftKernel = {}, ftUser = {};
+    if (::GetProcessTimes(hProc, &ftCreate, &ftExit, &ftKernel, &ftUser) &&
+        ::CompareFileTime(&ftCreate, &info.creationTime) == 0) {
+        wchar_t pathBuf[MAX_PATH * 2] = {};
+        DWORD cch = (DWORD)(sizeof(pathBuf) / sizeof(wchar_t));
+        if (::QueryFullProcessImageNameW(hProc, 0, pathBuf, &cch)) {
+            same = (_wcsicmp(pathBuf, info.fullPath.c_str()) == 0);
+        }
+    }
+    BOOL ok = FALSE;
+    if (same) {
+        ok = ::TerminateProcess(hProc, 1);
+        ::WaitForSingleObject(hProc, 1500);
+    }
+    ::CloseHandle(hProc);
+    return ok != FALSE;
+}
+
 bool UninstallProcess::TerminateProcessById(DWORD pid) {
     HANDLE hProc = ::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
     if (!hProc) return false;
@@ -231,6 +255,30 @@ void UninstallProcess::SplitCommandLine(const std::wstring& cmdLine, std::wstrin
             paramsOut = Trim(cmd.substr(splitAt));
         }
         return;
+    }
+
+    // Security (S-06): unquoted path with spaces and no ".exe". Take the LONGEST prefix
+    // that names an existing file, so a planted "C:\Program.exe" never wins over
+    // "C:\Program Files\X\uninstall" (Windows would take the shortest one).
+    std::vector<size_t> cuts;
+    for (size_t i = 0; i < cmd.size(); ++i) {
+        if (cmd[i] == L' ') cuts.push_back(i);
+    }
+    cuts.push_back(cmd.size());
+    for (auto itCut = cuts.rbegin(); itCut != cuts.rend(); ++itCut) {
+        size_t pos = *itCut;
+        std::wstring cand = Trim(cmd.substr(0, pos));
+        if (cand.empty()) continue;
+        DWORD a1 = ::GetFileAttributesW(cand.c_str());
+        std::wstring candExe = cand + L".exe";
+        DWORD a2 = ::GetFileAttributesW(candExe.c_str());
+        bool isFile1 = a1 != INVALID_FILE_ATTRIBUTES && !(a1 & FILE_ATTRIBUTE_DIRECTORY);
+        bool isFile2 = a2 != INVALID_FILE_ATTRIBUTES && !(a2 & FILE_ATTRIBUTE_DIRECTORY);
+        if (isFile1 || isFile2) {
+            exeOut = isFile1 ? cand : candExe;
+            paramsOut = (pos < cmd.size()) ? Trim(cmd.substr(pos)) : std::wstring();
+            return;
+        }
     }
 
     size_t sp = cmd.find(L' ');
@@ -374,13 +422,60 @@ bool UninstallProcess::ExecuteAndWaitForChildren(
         }
     }
 
-    // Windows Installer: always the System32 copy, run from System32 (never from the install folder)
-    bool isMsiexec = false;
+    // Security (S-05 / F-3 / S-06): Windows tools named without a path (msiexec, powershell,
+    // rundll32, cmd...) always run from System32 with System32 as working folder, never
+    // from the install folder; any other program must exist at its full path.
+    bool isMsiexec = false;  // "system tool": launched from System32
     {
         std::wstring lowExe = ToLower(exePath);
-        if (lowExe == L"msiexec" || lowExe == L"msiexec.exe") {
-            exePath = SystemToolPath(L"msiexec.exe", true);
-            isMsiexec = true;
+        if (lowExe.size() > 4 && lowExe.compare(lowExe.size() - 4, 4, L".exe") != 0 &&
+            lowExe.find(L'\\') == std::wstring::npos) {
+            lowExe += L".exe";
+        }
+        struct SysTool { const wchar_t* name; const wchar_t* rel; };
+        static const SysTool kTools[] = {
+            { L"msiexec.exe",    L"msiexec.exe" },
+            { L"rundll32.exe",   L"rundll32.exe" },
+            { L"cmd.exe",        L"cmd.exe" },
+            { L"regsvr32.exe",   L"regsvr32.exe" },
+            { L"reg.exe",        L"reg.exe" },
+            { L"wscript.exe",    L"wscript.exe" },
+            { L"cscript.exe",    L"cscript.exe" },
+            { L"powershell.exe", L"WindowsPowerShell\\v1.0\\powershell.exe" },
+        };
+        bool isBare = (exePath.find(L'\\') == std::wstring::npos && exePath.find(L'/') == std::wstring::npos);
+        if (isBare) {
+            for (const auto& t : kTools) {
+                if (lowExe == t.name || lowExe == std::wstring(t.name).substr(0, wcslen(t.name) - 4)) {
+                    exePath = SystemToolPath(t.rel, true);
+                    isMsiexec = true;
+                    break;
+                }
+            }
+            if (!isMsiexec && (lowExe == L"winget" || lowExe == L"winget.exe")) {
+                // winget is an app execution alias of the current user, not a System32 tool
+                std::wstring alias = ExpandEnvStrings(L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\winget.exe");
+                if (alias.find(L'%') == std::wstring::npos && ::GetFileAttributesW(alias.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    exePath = alias;
+                    isMsiexec = true;  // run from System32 too
+                }
+            }
+            if (!isMsiexec) {
+                statusErrorOut = TRS(L"Commande de désinstallation introuvable : « ",
+                                     L"Uninstall command not found: \"") + exePath +
+                                 TRS(L" ». Utilisez « Analyse approfondie et suppression forcée ».",
+                                     L"\". Use \"Deep scan and forced removal\".");
+                return false;
+            }
+        } else {
+            DWORD a = ::GetFileAttributesW(exePath.c_str());
+            if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) {
+                statusErrorOut = TRS(L"Commande de désinstallation introuvable : « ",
+                                     L"Uninstall command not found: \"") + exePath +
+                                 TRS(L" ». Utilisez « Analyse approfondie et suppression forcée ».",
+                                     L"\". Use \"Deep scan and forced removal\".");
+                return false;
+            }
         }
     }
     wchar_t sysDirBuf[MAX_PATH] = {};

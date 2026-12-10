@@ -45,7 +45,7 @@ default and an optional dark theme.
 - **Rich list view**: name, publisher, version, install date, size, 32/64-bit architecture,
   MSI/Store tags; sortable columns, instant search (`Ctrl+F`), zoom (`Ctrl +` / `Ctrl -` / `Ctrl 0`).
 - **Details panel** with quick actions: open the install folder, inspect the key in RegEdit,
-  modify/repair, copy the program details, web search for the program name.
+  modify/repair, copy the program details, search for the program name on Google (the name is sent to Google).
 - **Standard uninstall**: runs the program's `UninstallString` (or `QuietUninstallString` for an
   optional automatic silent uninstall), tracks the uninstaller process, and detects a cancelled
   uninstall so a still-installed app is never pre-checked for cleanup.
@@ -187,7 +187,7 @@ blanches arrondies, thème clair par défaut et thème sombre en option.
   étiquettes MSI/Store ; colonnes triables, recherche instantanée (`Ctrl+F`), zoom
   (`Ctrl +` / `Ctrl -` / `Ctrl 0`).
 - **Panneau de détails** avec actions rapides : ouvrir le dossier d'installation, inspecter la clé
-  dans RegEdit, modifier/réparer, copier la fiche technique, rechercher le programme sur le Web.
+  dans RegEdit, modifier/réparer, copier la fiche technique, rechercher le programme sur Google (le nom du programme est envoyé à Google).
 - **Désinstallation standard** : lance la commande `UninstallString` du programme (ou
   `QuietUninstallString` pour la désinstallation silencieuse automatique en option), suit le
   processus du désinstalleur et détecte une désinstallation annulée : une appli encore installée

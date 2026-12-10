@@ -1,4 +1,5 @@
 #include "SystemCleaner.h"
+#include "../Core/SafeDelete.h"
 
 namespace TN {
 
@@ -57,48 +58,53 @@ void MeasureDirectory(const std::wstring& dirPath, const std::atomic<bool>& canc
     }
 }
 
+// Security (F-1): handle-based deletion; links are removed as links and never followed,
+// and folders cannot be swapped while their content is deleted.
 void DeleteDirectoryContents(const std::wstring& dirPath, bool removeSelf, CleanerExecutionResult& res) {
-    // Never walk into a junction / symbolic link given as the starting folder: its target may be anywhere
-    // (System32, an antivirus folder...). Only the link itself may be removed.
-    DWORD rootAttr = ::GetFileAttributesW(dirPath.c_str());
-    if (rootAttr == INVALID_FILE_ATTRIBUTES) return;
-    if ((rootAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        if (removeSelf && ::RemoveDirectoryW(dirPath.c_str())) ++res.itemsCleaned;
-        else if (!removeSelf) ++res.errorsCount;
-        return;
+    SafeDeleteStats st;
+    SafeDeleteTree(dirPath, removeSelf, st);
+    res.itemsCleaned += st.files;
+    res.bytesFreed   += st.bytes;
+    res.errorsCount  += st.errors;
+}
+
+// Security (S-14): reads the NTFS identity of a file. Files with several hard links are
+// one single file seen at several places: never report them as duplicates.
+bool GetFileIdentity(const std::wstring& filePath, uint64_t& idOut, DWORD& linksOut) {
+    HANDLE h = ::CreateFileW(filePath.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION bhfi = {};
+    bool ok = ::GetFileInformationByHandle(h, &bhfi) != FALSE;
+    ::CloseHandle(h);
+    if (!ok) return false;
+    idOut = (static_cast<uint64_t>(bhfi.dwVolumeSerialNumber) << 48) ^
+            (static_cast<uint64_t>(bhfi.nFileIndexHigh) << 32) ^ bhfi.nFileIndexLow;
+    linksOut = bhfi.nNumberOfLinks;
+    return true;
+}
+
+// Security (S-14): byte-for-byte comparison, so a hash collision can never pass for a duplicate.
+bool FilesHaveSameContent(const std::wstring& a, const std::wstring& b, const std::atomic<bool>& cancelFlag) {
+    HANDLE ha = ::CreateFileW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (ha == INVALID_HANDLE_VALUE) return false;
+    HANDLE hb = ::CreateFileW(b.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (hb == INVALID_HANDLE_VALUE) { ::CloseHandle(ha); return false; }
+    constexpr DWORD BUF_SZ = 1 << 20;
+    std::vector<BYTE> ba(BUF_SZ), bb(BUF_SZ);
+    bool same = true;
+    for (;;) {
+        if (cancelFlag.load()) { same = false; break; }
+        DWORD ra = 0, rb = 0;
+        BOOL oka = ::ReadFile(ha, ba.data(), BUF_SZ, &ra, nullptr);
+        BOOL okb = ::ReadFile(hb, bb.data(), BUF_SZ, &rb, nullptr);
+        if (!oka || !okb || ra != rb) { same = false; break; }
+        if (ra == 0) break;
+        if (memcmp(ba.data(), bb.data(), ra) != 0) { same = false; break; }
     }
-    std::wstring pattern = dirPath + L"\\*";
-    WIN32_FIND_DATAW fd = {};
-    HANDLE hFind = ::FindFirstFileW(pattern.c_str(), &fd);
-    if (hFind != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.cFileName[0] == L'.' &&
-                (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
-                continue;
-            }
-            std::wstring full = dirPath + L"\\" + fd.cFileName;
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0) {
-                ::SetFileAttributesW(full.c_str(), fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
-            }
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
-                    DeleteDirectoryContents(full, true, res);
-                }
-            } else {
-                uint64_t sz = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-                if (::DeleteFileW(full.c_str())) {
-                    ++res.itemsCleaned;
-                    res.bytesFreed += sz;
-                } else {
-                    ++res.errorsCount;
-                }
-            }
-        } while (::FindNextFileW(hFind, &fd));
-        ::FindClose(hFind);
-    }
-    if (removeSelf) {
-        ::RemoveDirectoryW(dirPath.c_str());
-    }
+    ::CloseHandle(ha);
+    ::CloseHandle(hb);
+    return same;
 }
 
 uint64_t ComputeFnv1aPartial(const std::wstring& filePath, uint64_t fileSize) {
@@ -229,7 +235,7 @@ void SystemCleaner::ScanDiskCleanup(
         rb.sizeBytes    = static_cast<uint64_t>(rbInfo.i64Size);
         rb.fileCount    = static_cast<uint32_t>(rbInfo.i64NumItems);
         rb.detail       = std::to_wstring(rb.fileCount) + TR(L" élément(s) dans la Corbeille", L" item(s) in Recycle Bin");
-        rb.checked      = true;
+        rb.checked      = false;  // S-15: emptying the Recycle Bin is irreversible, let the user opt in
         rb.isRecycleBin = true;
         outItems.push_back(std::move(rb));
     }
@@ -298,6 +304,7 @@ void SystemCleaner::ScanDuplicateFiles(
     const std::atomic<bool>& cancelFlag,
     std::vector<CleanerItem>& outItems
 ) {
+    if (!customTargetDir.empty() && IsOsOrProgramsFolder(customTargetDir)) return;  // S-14
     auto rootDirs = GetDefaultUserScanFolders(customTargetDir);
     uint64_t minDupBytes = static_cast<uint64_t>(AppSettings::Instance().duplicateMinKB) * 1024ULL;
     if (minDupBytes < 1024ULL) minDupBytes = 1024ULL;
@@ -367,12 +374,28 @@ void SystemCleaner::ScanDuplicateFiles(
             }
 
             for (auto& [fh, exactFiles] : byFull) {
-                if (exactFiles.size() >= 2) {
-                    DupGroup g;
-                    g.fileSize = sz;
-                    g.fullHash = fh;
-                    g.paths    = std::move(exactFiles);
-                    confirmedGroups.push_back(std::move(g));
+                if (exactFiles.size() < 2) continue;
+                // Security (S-14): drop hard-linked files, then confirm byte for byte.
+                std::vector<std::wstring> candidates;
+                for (auto& f : exactFiles) {
+                    uint64_t fid = 0; DWORD links = 0;
+                    if (GetFileIdentity(f, fid, links) && links == 1) candidates.push_back(std::move(f));
+                }
+                while (candidates.size() >= 2 && !cancelFlag.load()) {
+                    std::vector<std::wstring> same{ candidates.front() };
+                    std::vector<std::wstring> rest;
+                    for (size_t k = 1; k < candidates.size(); ++k) {
+                        if (FilesHaveSameContent(same.front(), candidates[k], cancelFlag)) same.push_back(std::move(candidates[k]));
+                        else rest.push_back(std::move(candidates[k]));
+                    }
+                    if (same.size() >= 2) {
+                        DupGroup g;
+                        g.fileSize = sz;
+                        g.fullHash = fh;
+                        g.paths    = std::move(same);
+                        confirmedGroups.push_back(std::move(g));
+                    }
+                    candidates = std::move(rest);
                 }
             }
         }
@@ -509,7 +532,11 @@ void SystemCleaner::ScanBrokenAndEmpty(
                     if (fn.size() > 4 && ToLower(fn.substr(fn.size() - 4)) == L".lnk") {
                         std::wstring target = ResolveLnkTargetQuick(full);
                         if (!target.empty() && target.find(L":\\") != std::wstring::npos) {
-                            if (::GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                            size_t colon = target.find(L":\\");
+                            std::wstring tgtRoot = target.substr(0, colon + 2);
+                            // F-4: never probe a network drive (a disconnected one would stall the scan)
+                            if (::GetDriveTypeW(tgtRoot.c_str()) != DRIVE_REMOTE &&
+                                ::GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
                                 CleanerItem item;
                                 item.tool      = CleanerTool::BrokenItems;
                                 item.title     = fn;
@@ -518,7 +545,12 @@ void SystemCleaner::ScanBrokenAndEmpty(
                                 item.sizeBytes = fd.nFileSizeLow;
                                 item.fileCount = 1;
                                 item.detail    = TRS(L"Cible introuvable : ", L"Missing target: ") + target;
-                                item.checked   = true;
+                                // S-15: a target on an unplugged USB drive or a network drive is not
+                                // "broken": pre-check only targets on a present, fixed local drive.
+                                std::wstring driveRoot = target.substr(0, target.find(L":\\") + 2);
+                                UINT dt = ::GetDriveTypeW(driveRoot.c_str());
+                                item.checked   = (dt == DRIVE_FIXED &&
+                                                  ::GetFileAttributesW(driveRoot.c_str()) != INVALID_FILE_ATTRIBUTES);
                                 outItems.push_back(std::move(item));
                             }
                         }
@@ -579,7 +611,8 @@ void SystemCleaner::ScanBrokenAndEmpty(
                 item.fileCount        = 0;
                 item.detail           = TR(L"Dossier d'application résiduel vide", L"Empty residual application folder");
                 std::wstring lowRoot  = ToLower(rootDir);
-                item.checked          = (lowRoot != lowPf && lowRoot != lowPf86);
+                (void)lowRoot;
+                item.checked          = false;  // S-15: listed for review, never pre-checked
                 item.isEmptyDirectory = true;
                 outItems.push_back(std::move(item));
             }
@@ -611,10 +644,26 @@ std::vector<CleanerItem> SystemCleaner::RunScan(
     return items;
 }
 
-CleanerExecutionResult SystemCleaner::ExecuteCleanup(const std::vector<CleanerItem>& items) {
+bool SystemCleaner::IsOsOrProgramsFolder(const std::wstring& dir) {
+    std::wstring canon = CanonicalizePath(dir);
+    if (canon.empty()) return true;  // unresolvable (device, UNC...): refuse
+    std::wstring low = ToLower(NormalizeDirPath(canon));
+    if (low.size() <= 3) return true;  // a whole drive
+    const wchar_t* roots[] = { L"%SystemRoot%", L"%ProgramFiles%", L"%ProgramFiles(x86)%", L"%ProgramW6432%", L"%ProgramData%" };
+    for (const wchar_t* r : roots) {
+        std::wstring p = ExpandEnvStrings(r);
+        if (p.empty() || p.find(L'%') != std::wstring::npos) continue;
+        std::wstring lowRoot = ToLower(NormalizeDirPath(p));
+        if (LowPathIsUnder(low, lowRoot) || LowPathIsUnder(lowRoot, low)) return true;
+    }
+    return false;
+}
+
+CleanerExecutionResult SystemCleaner::ExecuteCleanup(const std::vector<CleanerItem>& items, bool forcePermanent) {
     CleanerExecutionResult res;
-    bool useRecycle = AppSettings::Instance().useRecycleBin;
-    for (const auto& item : items) {
+    bool useRecycle = AppSettings::Instance().useRecycleBin && !forcePermanent;
+    for (size_t idx = 0; idx < items.size(); ++idx) {
+        const auto& item = items[idx];
         if (!item.checked) continue;
 
         if (item.isRecycleBin) {
@@ -633,15 +682,18 @@ CleanerExecutionResult SystemCleaner::ExecuteCleanup(const std::vector<CleanerIt
                 ++res.errorsCount;
             }
         } else {
-            if (useRecycle && MovePathToRecycleBin(item.fullPath)) {
-                ++res.itemsCleaned;
-                res.bytesFreed += item.sizeBytes;
-            } else {
-                DWORD attr = ::GetFileAttributesW(item.fullPath.c_str());
-                if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY) != 0) {
-                    ::SetFileAttributesW(item.fullPath.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
+            if (useRecycle) {
+                // Security (S-08): never fall back silently to a permanent delete.
+                if (MovePathToRecycleBin(item.fullPath)) {
+                    ++res.itemsCleaned;
+                    res.bytesFreed += item.sizeBytes;
+                } else if (::GetFileAttributesW(item.fullPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    res.recycleRefused.push_back(idx);
                 }
-                if (::DeleteFileW(item.fullPath.c_str())) {
+            } else {
+                // Security (F-1): delete through the handle, never a folder swapped in since the scan
+                SafeDeleteStats st;
+                if (SafeDeleteSingleFile(item.fullPath, st)) {
                     ++res.itemsCleaned;
                     res.bytesFreed += item.sizeBytes;
                 } else {

@@ -9,6 +9,8 @@ struct RemovalSummary {
     size_t regItemsDeleted = 0;
     size_t scheduledForReboot = 0;
     size_t errorsCount = 0;
+    // Indexes of checked traces the Recycle Bin refused (kept on disk, awaiting user decision)
+    std::vector<size_t> recycleRefused;
 };
 
 // Search token derived from the app name / install folder.
@@ -28,7 +30,8 @@ public:
     );
 
     // Delete all traces where trace.checked == true
-    static RemovalSummary DeleteSelectedTraces(const std::vector<LeftoverTraceItem>& traces);
+    // forcePermanent: skip the Recycle Bin (only after the user confirmed a permanent delete).
+    static RemovalSummary DeleteSelectedTraces(const std::vector<LeftoverTraceItem>& traces, bool forcePermanent = false);
 
 private:
     static std::vector<AppToken> BuildSafeTokens(const UninstallItem& item);

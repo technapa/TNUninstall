@@ -74,5 +74,10 @@ if ($LASTEXITCODE -ne 0) {
 Copy-Item -Force "$buildDir\TNUninstall.exe" "$publishDir\TNUninstall.exe"
 Copy-Item -Force "$projectDir\assets\icon.ico"  "$publishDir\icon.ico"
 
+# S-17: publish the SHA-256 fingerprint next to the exe, to check later that it is the one built here
+$hash = (Get-FileHash -Algorithm SHA256 "$publishDir\TNUninstall.exe").Hash
+Set-Content -Path "$publishDir\TNUninstall.exe.sha256" -Value "$hash  TNUninstall.exe" -Encoding ASCII
+
 $exeInfo = Get-Item "$publishDir\TNUninstall.exe"
 Write-Host "Build et publication reussis : $($exeInfo.FullName) ($([Math]::Round($exeInfo.Length / 1KB, 1)) Ko)"
+Write-Host "Empreinte SHA-256 : $hash"

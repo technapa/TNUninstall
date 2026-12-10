@@ -1886,7 +1886,7 @@ void MainWindow::ShowListContextMenu(POINT ptScreen) {
     entries.push_back({ 0,                    L"",                                       L"",                             true,  false, false, false });
     entries.push_back({ IDM_EXP_INSTALL_DIR,  TRS(L"Ouvrir le dossier sur le disque",    L"Open Install Folder"),         L"Ctrl+D",                    false, false, false, pItem->installLocation.empty() });
     entries.push_back({ IDM_EXP_REG_KEY,      TRS(L"Inspecter dans le Registre",         L"Inspect in Registry Editor"),  L"Ctrl+R",                    false, false, false, pItem->regSubKey.empty() });
-    entries.push_back({ IDM_EXP_GOOGLE,       TRS(L"Rechercher « ", L"Search the web for \"") + ShortMenuName(pItem->displayName) + TRS(L" » sur le Web", L"\""), L"", false, false, false, pItem->displayName.empty() });
+    entries.push_back({ IDM_EXP_GOOGLE,       TRS(L"Rechercher « ", L"Search for \"") + ShortMenuName(pItem->displayName) + TRS(L" » sur Google", L"\" on Google"), L"", false, false, false, pItem->displayName.empty() });
     entries.push_back({ IDM_EXP_COPY_INFO,    TRS(L"Copier la fiche technique",         L"Copy Program Details"),        L"",                          false, false, false, false });
     entries.push_back({ 0,                    L"",                                       L"",                             true,  false, false, false });
     entries.push_back({ IDM_ACT_REMOVE_ENTRY, TRS(L"Retirer l'entrée de la liste",       L"Remove Entry from List"),      L"",                          false, false, false, false });
@@ -1909,8 +1909,23 @@ void MainWindow::ActionPickCleanerFolder() {
             if (SUCCEEDED(pfd->GetResult(&psi)) && psi) {
                 PWSTR pszPath = nullptr;
                 if (SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &pszPath)) && pszPath) {
-                    m_customCleanerDir = pszPath;
+                    std::wstring picked = pszPath;
                     ::CoTaskMemFree(pszPath);
+                    if (m_activeCleanerTool != CleanerTool::LargeFiles && SystemCleaner::IsOsOrProgramsFolder(picked)) {
+                        // Security (S-14): never hunt for "duplicates" among system or program files
+                        psi->Release();
+                        pfd->Release();
+                        WizardDialog::ShowMessageModal(
+                            m_hWnd,
+                            TR(L"Dossier refusé", L"Folder Refused"),
+                            picked,
+                            TR(L"Ce dossier contient Windows ou des programmes installés (ou c'est un lecteur entier). Choisissez un dossier personnel, par exemple Documents ou Téléchargements.",
+                               L"This folder holds Windows or installed programs (or is a whole drive). Pick a personal folder such as Documents or Downloads."),
+                            m_theme,
+                            m_scale);
+                        return;
+                    }
+                    m_customCleanerDir = picked;
                 }
                 psi->Release();
             }
@@ -1927,14 +1942,23 @@ void MainWindow::ActionExecuteCleaner() {
     if (m_cleanerScanning.load()) return;
     SyncCleanerCheckStatesFromListView();
 
+    // S-15: only the lines visible on screen are cleaned; checked items hidden by the
+    // search filter are left alone.
     size_t checkedCount = 0;
     uint64_t checkedBytes = 0;
+    std::vector<CleanerItem> toRun;
     {
         std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
-        for (const auto& it : m_cleanerItems) {
-            if (it.checked) {
+        toRun = m_cleanerItems;
+        std::vector<bool> visible(toRun.size(), false);
+        for (size_t idx : m_filteredCleanerIndices) {
+            if (idx < visible.size()) visible[idx] = true;
+        }
+        for (size_t i = 0; i < toRun.size(); ++i) {
+            toRun[i].checked = toRun[i].checked && visible[i];
+            if (toRun[i].checked) {
                 ++checkedCount;
-                checkedBytes += it.sizeBytes;
+                checkedBytes += toRun[i].sizeBytes;
             }
         }
     }
@@ -1976,10 +2000,33 @@ void MainWindow::ActionExecuteCleaner() {
     HCURSOR hWait = ::LoadCursorW(nullptr, IDC_WAIT);
     HCURSOR hOld  = ::SetCursor(hWait);
 
-    CleanerExecutionResult res;
-    {
-        std::lock_guard<std::recursive_mutex> lk(m_itemsMutex);
-        res = SystemCleaner::ExecuteCleanup(m_cleanerItems);
+    CleanerExecutionResult res = SystemCleaner::ExecuteCleanup(toRun);
+
+    if (!res.recycleRefused.empty()) {
+        // Security (S-08): the Recycle Bin refused some items; never destroy them without asking.
+        ::SetCursor(hOld);
+        std::wstringstream ask;
+        ask << res.recycleRefused.size()
+            << TR(L" élément(s) n'ont pas pu être envoyés à la Corbeille (trop volumineux, lecteur sans Corbeille ou refus).\n\nLes supprimer définitivement ? Cette action est irréversible.",
+                  L" item(s) could not be sent to the Recycle Bin (too large, drive without Recycle Bin, or declined).\n\nDelete them permanently? This cannot be undone.");
+        if (WizardDialog::ShowConfirmModal(
+                m_hWnd,
+                TR(L"Suppression définitive", L"Permanent Delete"),
+                std::to_wstring(res.recycleRefused.size()) + TRS(L" élément(s)", L" item(s)"),
+                ask.str(),
+                TR(L"Supprimer définitivement", L"Delete Permanently"),
+                TR(L"Conserver", L"Keep"),
+                true,
+                m_theme,
+                m_scale)) {
+            std::vector<CleanerItem> second = toRun;
+            for (auto& c : second) c.checked = false;
+            for (size_t i : res.recycleRefused) if (i < second.size()) second[i].checked = true;
+            CleanerExecutionResult r2 = SystemCleaner::ExecuteCleanup(second, true);
+            res.itemsCleaned += r2.itemsCleaned;
+            res.bytesFreed   += r2.bytesFreed;
+            res.errorsCount  += r2.errorsCount;
+        }
     }
 
     ::SetCursor(hOld);
@@ -2156,7 +2203,7 @@ void MainWindow::ActionUninstallSelected(bool useModify) {
                 return;
             }
             for (const auto& rp : running) {
-                UninstallProcess::TerminateProcessById(rp.pid);
+                UninstallProcess::TerminateProcessIfSame(rp);
             }
         }
     }

@@ -165,6 +165,53 @@ std::wstring Utf8ToWide(const std::string& s) {
 
 namespace {
 
+// "Microsoft\Windows" data trees (in AppData or ProgramData): protected, except the
+// per-program folders of the Start Menu ("...\Start Menu\Programs\<App>"). F-2.
+// `parts` starts right after the folder that holds "Microsoft".
+bool IsProtectedMicrosoftRel(const std::vector<std::wstring>& parts, size_t at) {
+    if (parts.size() <= at || parts[at] != L"microsoft") return false;
+    if (parts.size() == at + 1) return true;  // the Microsoft folder itself
+    // Windows' own data folders (keys, credentials, certificates...) with everything inside
+    static const wchar_t* sysChildren[] = { L"crypto", L"credentials", L"protect", L"systemcertificates", L"vault",
+                                            L"internet explorer", L"windowsapps", L"input", L"speech", L"spelling",
+                                            L"wer", L"diagnosis", L"network", L"wfp", L"search", L"device stage",
+                                            L"event viewer", L"ime", L"media player", L"windows defender",
+                                            L"windows security health", L"clr_security_config", L"installer",
+                                            L"windows nt", L"rac", L"grouppolicy", L"mmc", L"cryptnet" };
+    for (const wchar_t* c : sysChildren) if (parts[at + 1] == c) return true;
+    if (parts[at + 1] != L"windows") return false;  // Microsoft\<App>\... (Teams, OneDrive...) stays possible
+    if (parts.size() == at + 2) return true;  // Microsoft\Windows itself
+    // Microsoft\Windows\...: only Start Menu\Programs\<App> (not Startup and Windows' own groups)
+    if (parts.size() >= at + 5 && parts[at + 2] == L"start menu" && parts[at + 3] == L"programs") {
+        static const wchar_t* sysGroups[] = { L"startup", L"administrative tools", L"accessories", L"system tools",
+                                              L"windows powershell", L"maintenance", L"windows accessories",
+                                              L"windows administrative tools", L"windows system", L"windows ease of access" };
+        for (const wchar_t* g : sysGroups) if (parts[at + 4] == g) return true;
+        return false;
+    }
+    return true;
+}
+
+// parts = path segments relative to a profile root (C:\Users\<name>\...).
+bool IsProtectedProfileRel(const std::vector<std::wstring>& parts) {
+    if (parts.empty()) return true;
+    static const wchar_t* known[] = { L"appdata", L"desktop", L"documents", L"downloads", L"pictures",
+                                      L"videos", L"music", L"favorites", L"onedrive", L"saved games",
+                                      L"contacts", L"links", L"searches", L"3d objects" };
+    if (parts.size() == 1) {
+        for (const wchar_t* k : known) if (parts[0] == k) return true;
+        if (parts[0].compare(0, 8, L"onedrive") == 0) return true;  // "OneDrive - <Organisation>" (F-2)
+    }
+    if (parts[0] == L"appdata") {
+        if (parts.size() == 2 && (parts[1] == L"local" || parts[1] == L"roaming" || parts[1] == L"locallow")) return true;
+        if (parts.size() >= 3 && IsProtectedMicrosoftRel(parts, 2)) return true;  // AppData\<x>\Microsoft\...
+        if (parts.size() >= 3 && parts[1] == L"local" && (parts[2] == L"temp" || parts[2] == L"packages")) {
+            if (parts.size() == 3) return true;
+        }
+    }
+    return false;
+}
+
 // Profiles of every user (not only the current one): C:\Users\<name>, its AppData and its known folders,
 // and the whole Default / Default User / All Users templates.
 bool IsUserProfileRootOrKnownFolder(const std::wstring& low) {
@@ -181,14 +228,46 @@ bool IsUserProfileRootOrKnownFolder(const std::wstring& low) {
     }
     if (parts.empty()) return true;
     if (parts[0] == L"default" || parts[0] == L"default user" || parts[0] == L"all users") return true;
-    if (parts.size() == 1) return true;
-    static const wchar_t* known[] = { L"appdata", L"desktop", L"documents", L"downloads", L"pictures",
-                                      L"videos", L"music", L"favorites", L"onedrive", L"saved games" };
-    if (parts.size() == 2) {
-        for (const wchar_t* k : known) if (parts[1] == k) return true;
-    }
-    if (parts.size() == 3 && parts[1] == L"appdata") {
-        if (parts[2] == L"local" || parts[2] == L"roaming" || parts[2] == L"locallow") return true;
+    parts.erase(parts.begin());  // now relative to the profile root
+    return IsProtectedProfileRel(parts);
+}
+
+// Profiles stored outside C:\Users (ProfileList in the registry): same protection.
+bool IsOtherProfileProtected(const std::wstring& low) {
+    static const std::vector<std::wstring> roots = [] {
+        std::vector<std::wstring> r;
+        const std::wstring usersDir = LowEnvDir(L"%SystemDrive%\\Users");
+        HKEY hList = nullptr;
+        if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+                            0, KEY_READ | KEY_WOW64_64KEY, &hList) != ERROR_SUCCESS) return r;
+        wchar_t name[256];
+        for (DWORD i = 0;; ++i) {
+            DWORD cch = 256;
+            if (::RegEnumKeyExW(hList, i, name, &cch, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            wchar_t val[MAX_PATH] = {};
+            DWORD cb = sizeof(val) - sizeof(wchar_t);
+            DWORD type = 0;
+            if (::RegGetValueW(hList, name, L"ProfileImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                               &type, val, &cb) != ERROR_SUCCESS) continue;
+            std::wstring p = ToLower(NormalizeDirPath(ExpandEnvStrings(val)));
+            if (p.size() > 3 && !(!usersDir.empty() && LowPathIsUnder(p, usersDir))) r.push_back(p);
+        }
+        ::RegCloseKey(hList);
+        return r;
+    }();
+    for (const auto& root : roots) {
+        if (!LowPathIsUnder(low, root)) continue;
+        if (low.size() == root.size()) return true;
+        std::wstring rel = low.substr(root.size() + 1);
+        std::vector<std::wstring> parts;
+        size_t start = 0;
+        while (start <= rel.size()) {
+            size_t bs = rel.find(L'\\', start);
+            if (bs == std::wstring::npos) bs = rel.size();
+            if (bs > start) parts.push_back(rel.substr(start, bs - start));
+            start = bs + 1;
+        }
+        if (IsProtectedProfileRel(parts)) return true;
     }
     return false;
 }
@@ -222,6 +301,32 @@ bool UninstallerEngine::IsStorePackageFolder(const std::wstring& dir) {
 
 bool UninstallerEngine::IsProtectedLowPath(const std::wstring& low) {
     if (IsUserProfileRootOrKnownFolder(low)) return true;
+    if (IsOtherProfileProtected(low)) return true;
+
+    // System folders at the root of ANY drive, with everything inside (F-2)
+    if (low.size() > 3 && low[1] == L':' && low[2] == L'\\') {
+        size_t bs = low.find(L'\\', 3);
+        std::wstring top = low.substr(3, bs == std::wstring::npos ? std::wstring::npos : bs - 3);
+        static const wchar_t* driveSys[] = { L"$recycle.bin", L"system volume information", L"recovery", L"boot",
+                                             L"efi", L"config.msi", L"$windows.~bt", L"$windows.~ws", L"$winreagent",
+                                             L"$sysreset", L"documents and settings", L"perflogs", L"msocache" };
+        for (const wchar_t* s : driveSys) if (top == s) return true;
+    }
+
+    // ProgramData\Microsoft\... (F-2), except per-program Start Menu folders
+    static const std::wstring progData = LowEnvDir(L"%ProgramData%");
+    if (!progData.empty() && LowPathIsUnder(low, progData) && low.size() > progData.size()) {
+        std::vector<std::wstring> parts;
+        std::wstring rel = low.substr(progData.size() + 1);
+        size_t start = 0;
+        while (start <= rel.size()) {
+            size_t bs = rel.find(L'\\', start);
+            if (bs == std::wstring::npos) bs = rel.size();
+            if (bs > start) parts.push_back(rel.substr(start, bs - start));
+            start = bs + 1;
+        }
+        if (IsProtectedMicrosoftRel(parts, 0)) return true;
+    }
 
     for (const auto& root : ProtectedExactRoots()) {
         if (low == root) return true;
@@ -685,8 +790,16 @@ void UninstallerEngine::DeduplicateItems(std::vector<UninstallItem>& items) {
             result.push_back(std::move(item));
         } else {
             UninstallItem& existing = result[it->second];
+            // Security (S-03): an entry from a user-writable hive (HKCU) must never
+            // supply the command, folder or registry key of a machine-wide (HKLM) entry.
+            // If the machine entry comes second, it becomes the base and the user
+            // entry may only fill cosmetic fields.
+            if (existing.regRoot != HKEY_LOCAL_MACHINE && item.regRoot == HKEY_LOCAL_MACHINE) {
+                std::swap(existing, item);
+            }
+            const bool sameTrust = (existing.regRoot == item.regRoot);
             // Merge missing fields into existing (prefer 64-bit view and non-MSI-stub UninstallString)
-            if (existing.installLocation.empty() && !item.installLocation.empty())
+            if (sameTrust && existing.installLocation.empty() && !item.installLocation.empty())
                 existing.installLocation = item.installLocation;
             if (existing.displayIconPath.empty() && !item.displayIconPath.empty())
                 existing.displayIconPath = item.displayIconPath;
@@ -704,7 +817,8 @@ void UninstallerEngine::DeduplicateItems(std::vector<UninstallItem>& items) {
                 existing.is64Bit = true;
             }
             // Prefer non-msiexec custom bootstrapper uninstall string if available
-            if (ToLower(existing.uninstallString).find(L"msiexec") != std::wstring::npos &&
+            if (sameTrust &&
+                ToLower(existing.uninstallString).find(L"msiexec") != std::wstring::npos &&
                 ToLower(item.uninstallString).find(L"msiexec") == std::wstring::npos &&
                 !item.uninstallString.empty()) {
                 existing.uninstallString = item.uninstallString;
